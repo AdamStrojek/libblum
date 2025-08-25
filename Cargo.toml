@@ -1,0 +1,19 @@
+[package]
+name = "libblum"
+description = "Audio and music processing in Rust"
+version = "0.1.0"
+edition = "2024"
+authors = ["Adam Strojek <adam@strojek.info>"]
+license = "MIT"
+
+[dependencies]
+cubecl = { git = "https://github.com/tracel-ai/cubecl.git", features = [
+    "wgpu",
+] }
+serde = { version = "1.0.219", features = ["derive"] }
+
+# On macOS, we add the `wgpu-msl` feature for Metal support.
+[target.'cfg(target_os = "macos")'.dependencies]
+cubecl = { git = "https://github.com/tracel-ai/cubecl.git", features = [
+    "wgpu-msl",
+] }
