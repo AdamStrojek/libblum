@@ -101,8 +101,7 @@ fn mel_to_hz_kernel<F: Float>(
         }
         MelFormula::HTK => {
             output[ABSOLUTE_POS] = F::new(700.0)
-                * F::powf(F::new(10.0), (input[ABSOLUTE_POS] / F::new(2595.0)))
-                - F::new(1.0);
+                * (F::powf(F::new(10.0), input[ABSOLUTE_POS] / F::new(2595.0)) - F::new(1.0));
         }
     };
 }
@@ -143,14 +142,19 @@ pub fn mel_frequencies<F: Float + CubeElement>(
     fmax: F, // = 11025.0
     formula: MelFormula,
 ) -> Vec<F> {
-    // TODO Support formula parameter, now using only Stanley
+    assert!(n_mels >= 1, "mel_frequencies: n_mels must be >= 1");
+
     let mut min_max_mel = hz_to_mel::<F>(client, &[fmin, fmax], formula);
     let [min_mel, max_mel] = min_max_mel[..] else {
         panic!()
     };
 
     // TODO Rewrite in kernel
-    let step = (max_mel - min_mel) / Float::new(n_mels as f32 - 1.0);
+    let step = if n_mels > 1 {
+        (max_mel - min_mel) / F::new(n_mels as f32 - 1.0)
+    } else {
+        F::new(0.0)
+    };
     let mels = (0..n_mels)
         .map(|i| min_mel + step * F::new(i as f32))
         .collect::<Vec<F>>();
@@ -270,5 +274,44 @@ mod tests {
     fn test_hz_to_mel_empty() {
         let result = hz_to_mel::<f32>(&test_client(), &[], MelFormula::Slaney);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_hz_to_mel_htk_1000() {
+        let result = hz_to_mel::<f32>(&test_client(), &[1000.0], MelFormula::HTK);
+        assert_close(&result, &[999.9855], 1e-2);
+    }
+
+    #[test]
+    fn test_mel_to_hz_htk_1000() {
+        let result = mel_to_hz::<f32>(&test_client(), &[999.9855], MelFormula::HTK);
+        assert_close(&result, &[1000.0], 1e-2);
+    }
+
+    #[test]
+    fn test_hz_mel_hz_chain_htk() {
+        let freqs: &[f32] = &[0.0, 100.0, 1000.0, 8000.0, 16000.0];
+        let client = test_client();
+        let mels = hz_to_mel::<f32>(&client, freqs, MelFormula::HTK);
+        let freqs_hat = mel_to_hz::<f32>(&client, &mels, MelFormula::HTK);
+        assert_close(&freqs_hat, freqs, 1e-1);
+    }
+
+    #[test]
+    fn test_mel_frequencies_single() {
+        let result = mel_frequencies::<f32>(&test_client(), 1, 100.0, 8000.0, MelFormula::Slaney);
+        assert_close(&result, &[100.0], 1e-3);
+    }
+
+    #[test]
+    fn test_mel_frequencies_endpoints() {
+        let client = test_client();
+        for formula in [MelFormula::Slaney, MelFormula::HTK] {
+            let result = mel_frequencies::<f32>(&client, 10, 0.0, 8000.0, formula);
+            assert_eq!(result.len(), 10);
+            assert!(result[0].abs() < 1e-1, "first = {}", result[0]);
+            assert!((result[9] - 8000.0).abs() < 1e-1, "last = {}", result[9]);
+            assert!(result.windows(2).all(|w| w[0] < w[1]), "{result:?}");
+        }
     }
 }
