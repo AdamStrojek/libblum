@@ -125,4 +125,25 @@ mod tests {
         .cast(burn_tensor::FloatDType::F16);
         melspectrogram(tensor, &stft_config(), &mel_config());
     }
+
+    #[test]
+    fn test_autodiff_input() {
+        let data = signals(2, 4096);
+        let device = Device::default();
+        let plain = Tensor::<2>::from_data(TensorData::new(data.clone(), [2, 4096]), &device);
+        let tracked = Tensor::<2>::from_data(TensorData::new(data, [2, 4096]), &device).autodiff();
+        assert!(tracked.is_autodiff());
+
+        let expected: Vec<f32> = melspectrogram(plain, &stft_config(), &mel_config())
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap();
+        let mel = melspectrogram(tracked, &stft_config(), &mel_config());
+        assert!(
+            mel.is_autodiff(),
+            "output should stay on the autodiff device"
+        );
+        let actual: Vec<f32> = mel.into_data().try_to_vec::<f32>().unwrap();
+        crate::test_utils::assert_close(&actual, &expected, 0.0);
+    }
 }

@@ -57,7 +57,16 @@ impl<F: Float + CubeElement> DeviceTensor<F> {
 
     /// Wraps an existing buffer. The caller guarantees it holds `shape` elements, contiguous and
     /// row-major.
+    ///
+    /// # Panics
+    /// If the handle is smaller than `shape` requires.
     pub fn from_parts(client: Client, handle: Handle, shape: Vec<usize>) -> Self {
+        let needed = shape.iter().product::<usize>() * core::mem::size_of::<F>();
+        assert!(
+            handle.size_in_used() as usize >= needed,
+            "DeviceTensor::from_parts: shape {shape:?} needs {needed} bytes, handle has {}",
+            handle.size_in_used()
+        );
         Self {
             client,
             handle,
@@ -71,7 +80,8 @@ impl<F: Float + CubeElement> DeviceTensor<F> {
         if self.is_empty() {
             return Vec::new();
         }
-        F::from_bytes(&self.client.read_one_unchecked(self.handle.clone())).to_vec()
+        let bytes = self.client.read_one_unchecked(self.handle.clone());
+        F::from_bytes(&bytes)[..self.len()].to_vec()
     }
 
     pub fn shape(&self) -> &[usize] {
@@ -160,5 +170,22 @@ mod tests {
     #[should_panic(expected = "DeviceTensor::from_slice")]
     fn test_shape_mismatch_panics() {
         DeviceTensor::<f32>::from_slice(&test_client(), &[1., 2., 3., 4., 5.], [2, 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DeviceTensor::from_parts")]
+    fn test_from_parts_rejects_small_handle() {
+        let client = test_client();
+        let handle = client.empty(16);
+        DeviceTensor::<f32>::from_parts(client, handle, vec![1, 4096]);
+    }
+
+    #[test]
+    fn test_to_vec_reads_only_len_elements() {
+        let client = test_client();
+        let full = DeviceTensor::<f32>::from_slice(&client, &[1., 2., 3., 4., 5., 6.], [6]);
+        let (client, handle, _) = full.into_parts();
+        let view = DeviceTensor::<f32>::from_parts(client, handle, vec![2, 2]);
+        assert_eq!(view.to_vec(), vec![1., 2., 3., 4.]);
     }
 }

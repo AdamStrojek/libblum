@@ -22,6 +22,7 @@ burn-tensor = { version = "0.22.1", optional = true, default-features = false, f
     "wgpu",
     "fusion",
     "extension",
+    "autodiff",
 ] }
 burn-backend = { version = "0.22.1", optional = true }
 burn-cubecl = { version = "0.22.1", optional = true, features = ["fusion"] }

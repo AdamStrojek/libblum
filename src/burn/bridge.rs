@@ -10,15 +10,22 @@ use crate::device::DeviceTensor;
 
 /// What is needed to wrap a result back into a burn tensor on the input's device.
 pub(crate) struct Context {
+    /// The input was on an autodiff device; outputs are put back on it (without a gradient path).
+    autodiff: bool,
     client: GlobalFusionClient<<CubeBackend as FusionBackend>::FusionRuntime>,
     device: burn_cubecl::CubeDevice,
 }
 
 /// Moves a float tensor on a CubeCL device into a contiguous `DeviceTensor<f32>`.
 pub(crate) fn into_device<const D: usize>(tensor: Tensor<D>) -> (DeviceTensor<f32>, Context) {
-    let fusion = tensor.try_into_primitive::<Cube>().unwrap_or_else(|err| {
-        panic!("libblum::burn: tensor must be a float tensor on a CubeCL device: {err:?}")
-    });
+    // Feature extraction is not differentiable: strip the autodiff layer and restore it on output.
+    let autodiff = tensor.is_autodiff();
+    let fusion = tensor
+        .without_autodiff()
+        .try_into_primitive::<Cube>()
+        .unwrap_or_else(|err| {
+            panic!("libblum::burn: tensor must be a float tensor on a CubeCL device: {err:?}")
+        });
     let client = fusion.client.clone();
     let cube: CubeTensor = client.resolve_tensor_float::<CubeBackend>(fusion);
     assert_eq!(
@@ -31,7 +38,14 @@ pub(crate) fn into_device<const D: usize>(tensor: Tensor<D>) -> (DeviceTensor<f3
     let shape = cube.shape().to_vec();
     let device = cube.device.clone();
     let tensor = DeviceTensor::from_parts(cube.client.clone(), cube.handle.clone(), shape);
-    (tensor, Context { client, device })
+    (
+        tensor,
+        Context {
+            autodiff,
+            client,
+            device,
+        },
+    )
 }
 
 /// Wraps a `DeviceTensor<f32>` produced on the context's device as a burn tensor.
@@ -60,5 +74,10 @@ pub(crate) fn from_device<const D: usize>(tensor: DeviceTensor<f32>, ctx: &Conte
         )
         .pop()
         .expect("an init operation has exactly one output");
-    Tensor::from_primitive::<Cube>(fusion)
+    let tensor = Tensor::from_primitive::<Cube>(fusion);
+    if ctx.autodiff {
+        tensor.autodiff()
+    } else {
+        tensor
+    }
 }

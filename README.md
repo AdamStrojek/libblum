@@ -43,8 +43,8 @@ Use the same CubeCL version as libblum (0.11), so the `Client` types match.
 
 ## Quick start
 
-Every public function takes a CubeCL `Client` and is generic over a float type `F`.
-It takes host slices and returns host `Vec`s, with the shape as a separate `Vec<usize>`
+The host functions below take a CubeCL `Client` and are generic over a float type `F`.
+They take host slices and returns host `Vec`s, with the shape as a separate `Vec<usize>`
 (row-major). You can run the example below with `cargo run --example quickstart`.
 
 ```rust
@@ -99,6 +99,7 @@ Enable the `burn` feature (built against burn 0.22):
 ```toml
 [dependencies]
 libblum = { git = "https://github.com/adamstrojek/libblum", features = ["burn"] }
+burn-tensor = { version = "0.22.1", features = ["wgpu", "fusion"] }
 ```
 
 ```rust
@@ -122,7 +123,9 @@ fn main() {
 ```
 
 Run it with `cargo run --example burn_melspectrogram --features burn`. Only `f32` tensors are
-supported; the input may be non-contiguous.
+supported; the input may be non-contiguous. Tensors on an autodiff device are accepted and the
+output stays on that device, but feature extraction is not differentiable (no gradient flows
+back to the signal).
 
 ## Conventions
 
