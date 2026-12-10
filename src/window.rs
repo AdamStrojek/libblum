@@ -1,42 +1,11 @@
 //! # Hann Window package
 //!
 
-use crate::util::cube_count_and_dim_1d;
 use cubecl::prelude::*;
 
-#[cube(launch_unchecked)]
-fn hann_window_kernel<F: Float>(output: &mut [F]) {
-    if ABSOLUTE_POS >= output.len() {
-        terminate!();
-    }
-
-    let pi_const = F::new(std::f32::consts::PI);
-    let window_length = F::cast_from(output.len());
-    let x = pi_const / window_length;
-
-    output[ABSOLUTE_POS] = F::powf(F::sin(F::cast_from(ABSOLUTE_POS) * x), F::new(2.0_f32));
-}
-
+/// Periodic Hann window of length `window_size`, read back to the host.
 pub fn hann_window<F: Float + CubeElement>(client: &Client, window_size: usize) -> Vec<F> {
-    if window_size == 0 {
-        return Vec::new();
-    }
-
-    let output_handle = client.empty(window_size * core::mem::size_of::<F>());
-
-    let (count, dim) = cube_count_and_dim_1d(window_size);
-
-    unsafe {
-        hann_window_kernel::launch_unchecked::<F>(
-            client,
-            count,
-            dim,
-            BufferArg::from_raw_parts(output_handle.clone(), window_size),
-        )
-    };
-
-    let bytes = client.read_one_unchecked(output_handle);
-    F::from_bytes(&bytes).to_vec()
+    crate::device::hann_window::<F>(client, window_size).to_vec()
 }
 
 #[cfg(test)]

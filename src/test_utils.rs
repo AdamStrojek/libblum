@@ -68,3 +68,52 @@ pub(crate) fn reference_stft(
 
     (real, imag, [n_freqs, n_frames])
 }
+
+fn reference_hz_to_mel(hz: f64, htk: bool) -> f64 {
+    if htk {
+        return 2595.0 * (1.0 + hz / 700.0).log10();
+    }
+    let f_sp = 200.0 / 3.0;
+    let min_log_hz = 1000.0;
+    let min_log_mel = min_log_hz / f_sp;
+    let logstep = 6.4f64.ln() / 27.0;
+    if hz >= min_log_hz {
+        min_log_mel + (hz / min_log_hz).ln() / logstep
+    } else {
+        hz / f_sp
+    }
+}
+
+fn reference_mel_to_hz(mel: f64, htk: bool) -> f64 {
+    if htk {
+        return 700.0 * (10f64.powf(mel / 2595.0) - 1.0);
+    }
+    let f_sp = 200.0 / 3.0;
+    let min_log_hz = 1000.0;
+    let min_log_mel = min_log_hz / f_sp;
+    let logstep = 6.4f64.ln() / 27.0;
+    if mel >= min_log_mel {
+        min_log_hz * (logstep * (mel - min_log_mel)).exp()
+    } else {
+        f_sp * mel
+    }
+}
+
+/// CPU reference for `librosa.mel_frequencies`, computed in f64.
+pub(crate) fn reference_mel_frequencies(
+    n_mels: usize,
+    fmin: f32,
+    fmax: f32,
+    htk: bool,
+) -> Vec<f32> {
+    let lo = reference_hz_to_mel(fmin as f64, htk);
+    let hi = reference_hz_to_mel(fmax as f64, htk);
+    let step = if n_mels > 1 {
+        (hi - lo) / (n_mels - 1) as f64
+    } else {
+        0.0
+    };
+    (0..n_mels)
+        .map(|i| reference_mel_to_hz(lo + step * i as f64, htk) as f32)
+        .collect()
+}

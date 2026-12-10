@@ -111,6 +111,12 @@ impl<F: Float + CubeElement> DeviceTensor<F> {
         );
         Self { shape, ..self }
     }
+
+    /// The buffer as a flat kernel argument.
+    pub(crate) fn buffer_arg(&self) -> BufferArg {
+        // SAFETY: the handle holds exactly `len()` elements of `F`.
+        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.len()) }
+    }
 }
 
 #[cfg(test)]
