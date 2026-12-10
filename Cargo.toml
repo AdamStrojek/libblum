@@ -31,3 +31,7 @@ burn-ir = { version = "0.22.1", optional = true }
 # On macOS, we add the `wgpu-msl` feature for Metal support.
 [target.'cfg(target_os = "macos")'.dependencies]
 cubecl = { version = "0.11.4", features = ["wgpu-msl"] }
+
+[[example]]
+name = "burn_melspectrogram"
+required-features = ["burn"]

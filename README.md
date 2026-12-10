@@ -31,6 +31,16 @@ cubecl = { version = "0.11.4", features = ["wgpu"] }
 libblum uses the CubeCL `wgpu` runtime. On macOS it also enables `wgpu-msl` (Metal).
 Use the same CubeCL version as libblum (0.11), so the `Client` types match.
 
+## Layers
+
+- **Device** (`libblum::device`): the core. Functions take and return `DeviceTensor<F>`, a
+  contiguous buffer on a CubeCL device, so several steps (STFT → power → mel) chain without
+  leaving the GPU. Signals are batched as `[batch, samples]`.
+- **Host** (`libblum::{stft, filter, window, convert, ...}`): convenience wrappers that take
+  `&[F]` and return `Vec<F>`, one signal at a time.
+- **Burn** (`libblum::burn`, feature `burn`): the same features on `burn_tensor::Tensor`s on a
+  CubeCL device (wgpu, CUDA, ...), with no copy through the host.
+
 ## Quick start
 
 Every public function takes a CubeCL `Client` and is generic over a float type `F`.
@@ -82,6 +92,38 @@ fn main() {
 }
 ```
 
+## Burn
+
+Enable the `burn` feature (built against burn 0.22):
+
+```toml
+[dependencies]
+libblum = { git = "https://github.com/adamstrojek/libblum", features = ["burn"] }
+```
+
+```rust
+use burn_tensor::{Device, Tensor, TensorData};
+use libblum::burn::{MelConfig, StftConfig, melspectrogram};
+
+fn main() {
+    let device = Device::default();
+
+    // A batch of two 1-second signals at 22.05 kHz, shape [batch, samples].
+    let samples = 22_050;
+    let data: Vec<f32> = (0..2 * samples)
+        .map(|i| (2.0 * std::f32::consts::PI * 440.0 * (i % samples) as f32 / 22_050.0).sin())
+        .collect();
+    let signals = Tensor::<2>::from_data(TensorData::new(data, [2, samples]), &device);
+
+    // librosa defaults: n_fft 2048, hop 512, 128 Slaney-normalized mel bands.
+    let mel = melspectrogram(signals, &StftConfig::default(), &MelConfig::default());
+    assert_eq!(mel.dims(), [2, 128, 44]);
+}
+```
+
+Run it with `cargo run --example burn_melspectrogram --features burn`. Only `f32` tensors are
+supported; the input may be non-contiguous.
+
 ## Conventions
 
 - **Layout.** Outputs are row-major. `stft` returns `[n_freqs, n_frames]` as two separate
@@ -92,6 +134,14 @@ fn main() {
   `torch.stft(center=True, pad_mode="reflect")`.
 - **Window length.** For now the window must be exactly `n_fft` samples long.
 - **Mel scale.** `MelFormula::Slaney` (the default, same as librosa) or `MelFormula::HTK`.
+- **Defaults.** `StftConfig::default()` is `n_fft = 2048`, `hop_length = 512`, `center = true`,
+  `onesided = true`. `MelConfig::default()` is `sample_rate = 22050`, `n_mels = 128`,
+  `fmin = 0`, `fmax = sample_rate / 2`, Slaney mel scale and Slaney normalization, like
+  `librosa.feature.melspectrogram`.
+- **Batched layout.** Device and burn functions return `[batch, n_freqs, n_frames]` for the
+  STFT and `[batch, n_mels, n_frames]` for the mel spectrogram.
+- **Host `mel`.** `filter::mel` keeps unnormalized triangles (`norm=None`); use
+  `device::mel_filterbank` with `MelNorm::Slaney` for librosa's default.
 
 ## Testing
 

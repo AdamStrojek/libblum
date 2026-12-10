@@ -31,5 +31,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Clippy (burn)
+        run: cargo clippy --all-targets --features burn -- -D warnings
+
       - name: Test
         run: cargo test
+
+      - name: Test (burn)
+        run: cargo test --features burn
