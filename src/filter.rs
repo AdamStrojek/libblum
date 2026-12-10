@@ -1,8 +1,9 @@
 use cubecl::prelude::*;
 
 use crate::{
-    convert::{MelFormula, mel_frequencies},
-    util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
+    config::{MelConfig, MelNorm},
+    convert::MelFormula,
+    util::cube_count_and_dim_1d,
 };
 
 #[cube(launch_unchecked)]
@@ -40,36 +41,10 @@ pub fn fft_frequencies<F: Float + CubeElement>(
     F::from_bytes(&output_raw).to_vec()
 }
 
-#[cube(launch_unchecked)]
-fn mel_kernel<F: Float>(
-    mel_f: &[F],
-    fftfreqs: &[F],
-    // fdiff: &[F],
-    output: &mut Tensor<F>,
-) {
-    // for i in range(n_mels):
-    //     # lower and upper slopes for all bins
-    //     lower = -ramps[i] / fdiff[i]
-    //     upper = ramps[i + 2] / fdiff[i + 1]
-
-    //     # .. then intersect them with each other and zero
-    //     weights[i] = np.maximum(0, np.minimum(lower, upper))
-    if (ABSOLUTE_POS_X as usize) < output.shape(0) && (ABSOLUTE_POS_Y as usize) < output.shape(1) {
-        let ramps = mel_f[ABSOLUTE_POS_X as usize] - fftfreqs[ABSOLUTE_POS_Y as usize];
-        let ramps_plus2 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - fftfreqs[ABSOLUTE_POS_Y as usize];
-
-        let fdiff = mel_f[(ABSOLUTE_POS_X as usize) + 1] - mel_f[ABSOLUTE_POS_X as usize];
-        let fdiff_plus1 =
-            mel_f[(ABSOLUTE_POS_X as usize) + 2] - mel_f[(ABSOLUTE_POS_X as usize) + 1];
-
-        let lower = -ramps / fdiff;
-        let upper = ramps_plus2 / fdiff_plus1;
-        let idx = output.stride(0) * (ABSOLUTE_POS_X as usize)
-            + output.stride(1) * (ABSOLUTE_POS_Y as usize);
-        output[idx] = F::max(F::new(0.0_f32), F::min(lower, upper));
-    }
-}
-
+/// Mel filterbank without normalization (triangles peak at 1), read back to the host.
+///
+/// Returns `(weights, [n_mels, 1 + n_fft / 2])`. See [`crate::device::mel_filterbank`] for the
+/// device version with Slaney normalization.
 pub fn mel<F: Float + CubeElement>(
     client: &Client,
     sample_rate: F,
@@ -77,61 +52,26 @@ pub fn mel<F: Float + CubeElement>(
     n_mels: u32, // = 128,
     fmin: F,     // = 0.0,
     fmax: Option<F>,
-    formula: MelFormula, // TODO: norm: Optional[Union[Literal["slaney"], float]] = "slaney",
+    formula: MelFormula,
 ) -> (Vec<F>, Vec<usize>) {
-    // https://github.com/librosa/librosa/blob/main/librosa/filters.py#L128
-    let fmax = fmax.unwrap_or_else(|| sample_rate / F::new(2.0_f32));
-
-    // # Center freqs of each FFT bin
-    let fftfreqs_len = (1 + n_fft / 2) as usize;
-    let fftfreqs = client.empty(fftfreqs_len * core::mem::size_of::<F>());
-    let (count, dim) = cube_count_and_dim_1d(fftfreqs_len);
-    unsafe {
-        fft_frequencies_kernel::launch_unchecked::<F>(
-            client,
-            count,
-            dim,
-            BufferArg::from_raw_parts(fftfreqs.clone(), fftfreqs_len),
-            sample_rate.to_f32().expect("sample_rate must fit in f32"),
-            n_fft as usize,
-        )
+    let to_f32 = |x: F| x.to_f32().expect("mel: parameters must fit in f32");
+    let config = MelConfig {
+        sample_rate: to_f32(sample_rate),
+        n_mels: n_mels as usize,
+        fmin: to_f32(fmin),
+        fmax: fmax.map(to_f32),
+        formula,
+        norm: MelNorm::None,
     };
-
-    // 'Center freqs' of mel bands - uniformly spaced between limits
-    let mel_f_len = n_mels + 2;
-    let mel_f = mel_frequencies::<F>(client, mel_f_len, fmin, fmax, formula);
-    // TODO: Rewrite it to use handle, so we will not unpack from GPU memory
-    let mel_f = client.create_from_slice(F::as_bytes(&mel_f));
-
-    let (count, dim) = cube_2d_count_and_dims(n_mels, fftfreqs_len as u32);
-
-    let weights_shape = vec![n_mels as usize, fftfreqs_len];
-    let weights_len = n_mels as usize * fftfreqs_len;
-    let weights = client.empty(weights_len * core::mem::size_of::<F>());
-    unsafe {
-        mel_kernel::launch_unchecked::<F>(
-            client,
-            count,
-            dim,
-            BufferArg::from_raw_parts(mel_f.clone(), mel_f_len as usize),
-            BufferArg::from_raw_parts(fftfreqs.clone(), fftfreqs_len),
-            TensorArg::from_raw_parts(
-                weights.clone(),
-                vec![fftfreqs_len, 1].into(),
-                weights_shape.clone().into(),
-            ),
-        );
-    }
-    let raw_result = client.read_one_unchecked(weights);
-
-    // TODO: Add optional normalization
-
-    (F::from_bytes(&raw_result).to_vec(), weights_shape)
+    let weights = crate::device::mel_filterbank::<F>(client, n_fft as usize, &config);
+    let shape = weights.shape().to_vec();
+    (weights.to_vec(), shape)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::convert::mel_frequencies;
     use crate::test_utils::test_client;
 
     #[test]
@@ -197,43 +137,5 @@ mod tests {
         assert_eq!(result.len(), 2049);
         assert_eq!(result[2048], 8000.0);
         assert!((result[1] - 3.90625).abs() < 1e-5);
-    }
-
-    #[test]
-    fn test_mel_kernel_stays_in_bounds() {
-        // n_mels = 10 is not a multiple of the 16-wide cube, so the grid has extra threads.
-        // The weights buffer is followed by two sentinel rows that the kernel must not touch.
-        let client = test_client();
-        let (n_mels, n_freqs) = (10usize, 21usize);
-        let mel_f =
-            mel_frequencies::<f32>(&client, n_mels as u32 + 2, 0.0, 8_000.0, MelFormula::Slaney);
-        let freqs = fft_frequencies::<f32>(&client, 16_000.0, 40);
-        let sentinel = -7.0f32;
-        let buffer = vec![sentinel; (n_mels + 2) * n_freqs];
-
-        let mel_f = client.create_from_slice(f32::as_bytes(&mel_f));
-        let freqs = client.create_from_slice(f32::as_bytes(&freqs));
-        let weights = client.create_from_slice(f32::as_bytes(&buffer));
-        let (count, dim) = cube_2d_count_and_dims(n_mels as u32, n_freqs as u32);
-        unsafe {
-            mel_kernel::launch_unchecked::<f32>(
-                &client,
-                count,
-                dim,
-                BufferArg::from_raw_parts(mel_f, n_mels + 2),
-                BufferArg::from_raw_parts(freqs, n_freqs),
-                TensorArg::from_raw_parts(
-                    weights.clone(),
-                    vec![n_freqs, 1].into(),
-                    vec![n_mels, n_freqs].into(),
-                ),
-            );
-        }
-        let result = f32::from_bytes(&client.read_one_unchecked(weights)).to_vec();
-        let tail = &result[n_mels * n_freqs..];
-        assert!(
-            tail.iter().all(|&w| w == sentinel),
-            "kernel wrote past the weights buffer: {tail:?}"
-        );
     }
 }

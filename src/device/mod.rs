@@ -5,7 +5,7 @@ mod stft;
 mod tensor;
 mod window;
 
-pub use mel::mel_frequencies;
+pub use mel::{mel_filterbank, mel_frequencies};
 pub use stft::{StftOutput, stft};
 pub use tensor::DeviceTensor;
 pub use window::hann_window;
