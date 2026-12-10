@@ -54,7 +54,7 @@ fn mel_kernel<F: Float>(
 
     //     # .. then intersect them with each other and zero
     //     weights[i] = np.maximum(0, np.minimum(lower, upper))
-    if (ABSOLUTE_POS_X as usize) < mel_f.len() && (ABSOLUTE_POS_Y as usize) < fftfreqs.len() {
+    if (ABSOLUTE_POS_X as usize) < output.shape(0) && (ABSOLUTE_POS_Y as usize) < output.shape(1) {
         let ramps = mel_f[ABSOLUTE_POS_X as usize] - fftfreqs[ABSOLUTE_POS_Y as usize];
         let ramps_plus2 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - fftfreqs[ABSOLUTE_POS_Y as usize];
 
@@ -197,5 +197,43 @@ mod tests {
         assert_eq!(result.len(), 2049);
         assert_eq!(result[2048], 8000.0);
         assert!((result[1] - 3.90625).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_mel_kernel_stays_in_bounds() {
+        // n_mels = 10 is not a multiple of the 16-wide cube, so the grid has extra threads.
+        // The weights buffer is followed by two sentinel rows that the kernel must not touch.
+        let client = test_client();
+        let (n_mels, n_freqs) = (10usize, 21usize);
+        let mel_f =
+            mel_frequencies::<f32>(&client, n_mels as u32 + 2, 0.0, 8_000.0, MelFormula::Slaney);
+        let freqs = fft_frequencies::<f32>(&client, 16_000.0, 40);
+        let sentinel = -7.0f32;
+        let buffer = vec![sentinel; (n_mels + 2) * n_freqs];
+
+        let mel_f = client.create_from_slice(f32::as_bytes(&mel_f));
+        let freqs = client.create_from_slice(f32::as_bytes(&freqs));
+        let weights = client.create_from_slice(f32::as_bytes(&buffer));
+        let (count, dim) = cube_2d_count_and_dims(n_mels as u32, n_freqs as u32);
+        unsafe {
+            mel_kernel::launch_unchecked::<f32>(
+                &client,
+                count,
+                dim,
+                BufferArg::from_raw_parts(mel_f, n_mels + 2),
+                BufferArg::from_raw_parts(freqs, n_freqs),
+                TensorArg::from_raw_parts(
+                    weights.clone(),
+                    vec![n_freqs, 1].into(),
+                    vec![n_mels, n_freqs].into(),
+                ),
+            );
+        }
+        let result = f32::from_bytes(&client.read_one_unchecked(weights)).to_vec();
+        let tail = &result[n_mels * n_freqs..];
+        assert!(
+            tail.iter().all(|&w| w == sentinel),
+            "kernel wrote past the weights buffer: {tail:?}"
+        );
     }
 }

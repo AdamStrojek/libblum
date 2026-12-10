@@ -155,4 +155,17 @@ mod tests {
         let expected: Vec<f32> = (0..2999).map(|i| (2 * i + 1) as f32).collect();
         assert_close(&result, &expected, 0.0);
     }
+
+    #[test]
+    fn test_diff_beyond_dispatch_limit() {
+        // More than 65535 cubes × 256 units: needs a 2D cube count.
+        let n = 17_000_000usize;
+        let input: Vec<f32> = (0..n).map(|i| (i % 1000) as f32).collect();
+        let result = diff::<f32>(&test_client(), &input);
+        assert_eq!(result.len(), n - 1);
+        for i in [0, 998, 999, 16_776_959, 16_776_960, n - 2] {
+            let expected = input[i + 1] - input[i];
+            assert_eq!(result[i], expected, "index {i}");
+        }
+    }
 }
