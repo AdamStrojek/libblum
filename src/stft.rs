@@ -1,5 +1,7 @@
 use cubecl::prelude::*;
 
+use crate::util::cube_2d_count_and_dims;
+
 #[cube(launch_unchecked)]
 fn stft_kernel<F: Float>(
     input: &[F],
@@ -17,7 +19,11 @@ fn stft_kernel<F: Float>(
     // later use
     let win_len = n_fft;
 
-    let m = (ABSOLUTE_POS_Y as usize);
+    let ω = ABSOLUTE_POS_X as usize;
+    let m = ABSOLUTE_POS_Y as usize;
+    if ω >= output_real.shape(0) || m >= output_real.shape(1) {
+        terminate!();
+    }
     let seg_start = m * hop_length;
 
     // Prepare segment
@@ -30,7 +36,6 @@ fn stft_kernel<F: Float>(
     // Precompute the angle increment
     let angle_increment = F::new(-2.0 * std::f32::consts::PI) / F::cast_from(n_fft);
 
-    let ω = (ABSOLUTE_POS_X as usize);
     let mut real = F::new(0.0);
     let mut imag = F::new(0.0);
 
@@ -61,23 +66,38 @@ pub fn stft<F: Float + CubeElement>(
     // Later we can pad window with zeros to match n_fft
     assert_eq!(window.len(), n_fft);
 
-    let mut input_singal = vec![];
-    if centered {
-        // Fix input and apply pad with reflection
+    assert!(hop_length > 0, "stft: hop_length must be > 0");
+
+    let signal: Vec<F> = if centered {
+        // Reflect padding, like torch.stft(center=True, pad_mode="reflect").
         // TODO: Allow to configure behavior of padding
         let pad = n_fft / 2;
-        input_singal.extend(input[1..=pad].iter().rev());
-        input_singal.extend_from_slice(input);
-        input_singal.extend(input[input.len() - pad - 1..input.len() - 1].iter().rev());
-    }
+        assert!(
+            input.len() > pad,
+            "stft: signal too short for reflect padding ({} samples, need > {pad})",
+            input.len()
+        );
+        let mut padded = Vec::with_capacity(input.len() + 2 * pad);
+        padded.extend(input[1..=pad].iter().rev());
+        padded.extend_from_slice(input);
+        padded.extend(input[input.len() - pad - 1..input.len() - 1].iter().rev());
+        padded
+    } else {
+        assert!(
+            input.len() >= n_fft,
+            "stft: signal too short ({} samples, need >= n_fft = {n_fft})",
+            input.len()
+        );
+        input.to_vec()
+    };
 
-    let input_size = input_singal.len();
+    let input_size = signal.len();
 
     // # Configure CubeCL
 
     let elem_size = core::mem::size_of::<F>();
     // ## Inputs
-    let input_handle = client.create_from_slice(F::as_bytes(&input_singal));
+    let input_handle = client.create_from_slice(F::as_bytes(&signal));
     let window_handle = client.create_from_slice(F::as_bytes(window));
 
     // ## Outputs
@@ -97,12 +117,12 @@ pub fn stft<F: Float + CubeElement>(
         TensorArg::from_raw_parts(handle.clone(), vec![n_frames, 1].into(), shape.clone().into())
     };
 
+    let (count, dim) = cube_2d_count_and_dims(n_freqs as u32, n_frames as u32);
     unsafe {
         stft_kernel::launch_unchecked::<F>(
             client,
-            // TODO: For biger tensors need to recalculate cube count and dim
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_2d(n_freqs as u32, n_frames as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(input_handle.clone(), input_size),
             BufferArg::from_raw_parts(window_handle.clone(), window.len()),
             output_arg(&output_real),
@@ -121,19 +141,12 @@ pub fn stft<F: Float + CubeElement>(
 #[cfg(test)]
 mod test {
     use crate::test_utils::{assert_close, test_client};
+    use crate::test_utils::reference_stft;
     use crate::{stft::*, window::hann_window};
 
-    #[test]
-    fn test_sftf() {
-        let client = test_client();
-
-        let input: Vec<f32> = (0..80).map(|x| x as f32).collect();
-        let window: Vec<f32> = hann_window::<f32>(&client, 40);
-
-        let (real_result, imag_result, shape) =
-            stft::<f32>(&client, &input, &window, 40, 16, true, true);
-
-        let expected_real: [f32; _] = [
+    /// `torch.stft(arange(80), 40, 16, window=hann_window(40), return_complex=True)`
+    fn torch_expected() -> ([f32; 126], [f32; 126]) {
+        let expected_real: [f32; 126] = [
             118.7762, 320.2438, 640.0000, 959.9999, 1279.3949, 1460.2238, -18.7762, -159.7733,
             -320.0000, -480.0001, -640.5371, -770.2239, -45.1993, 0.1784, 0.0000, -0.0000, -0.3528,
             44.1993, 9.1749, 0.1075, 0.0001, 0.0001, -0.1051, -8.1747, -6.2945, 0.0265, 0.0000,
@@ -149,7 +162,7 @@ mod test {
             0.0000, -0.0000, -0.0513, 0.4968, -0.5031, -0.0480, 0.0000, 0.0000, -0.0706, -0.4969,
         ];
 
-        let expected_imag: [f32; _] = [
+        let expected_imag: [f32; 126] = [
             -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, 95.4078, 95.4933,
             95.4933, 95.2290, -12.7062, 0.0000, -21.3771, -21.2200, -21.2200, -21.6796, 8.4357,
             -0.0000, -5.5078, -5.3042, -5.3043, -5.8424, -4.1654, 0.0000, -2.3392, -2.1207,
@@ -166,9 +179,81 @@ mod test {
             0.0004,
         ];
 
+        (expected_real, expected_imag)
+    }
+
+    #[test]
+    fn test_sftf() {
+        let client = test_client();
+
+        let input: Vec<f32> = (0..80).map(|x| x as f32).collect();
+        let window: Vec<f32> = hann_window::<f32>(&client, 40);
+
+        let (real_result, imag_result, shape) =
+            stft::<f32>(&client, &input, &window, 40, 16, true, true);
+
+        let (expected_real, expected_imag) = torch_expected();
+
         assert_close(&real_result, &expected_real, 1e-4);
         assert_close(&imag_result, &expected_imag, 1e-4);
 
         assert_eq!(&shape, &[21, 6])
+    }
+
+    fn ramp(n: usize) -> Vec<f32> {
+        (0..n).map(|x| x as f32).collect()
+    }
+
+    #[test]
+    fn test_reference_matches_torch_literals() {
+        let window = hann_window::<f32>(&test_client(), 40);
+        let (real, imag, shape) = reference_stft(&ramp(80), &window, 40, 16, true, true);
+        let (expected_real, expected_imag) = torch_expected();
+        assert_eq!(shape, [21, 6]);
+        assert_close(&real, &expected_real, 1e-3);
+        assert_close(&imag, &expected_imag, 1e-3);
+    }
+
+    #[test]
+    fn test_stft_not_centered() {
+        let client = test_client();
+        let input = ramp(80);
+        let window = hann_window::<f32>(&client, 40);
+        let (real, imag, shape) = stft::<f32>(&client, &input, &window, 40, 16, false, true);
+        let (ref_real, ref_imag, ref_shape) = reference_stft(&input, &window, 40, 16, false, true);
+        assert_eq!(shape, vec![21, 3]);
+        assert_eq!(ref_shape, [21, 3]);
+        assert_close(&real, &ref_real, 1e-3);
+        assert_close(&imag, &ref_imag, 1e-3);
+    }
+
+    #[test]
+    fn test_stft_large() {
+        let client = test_client();
+        let input: Vec<f32> = (0..4096)
+            .map(|t| (2.0 * std::f32::consts::PI * 440.0 * t as f32 / 16_000.0).sin())
+            .collect();
+        let window = hann_window::<f32>(&client, 64);
+        let (real, imag, shape) = stft::<f32>(&client, &input, &window, 64, 16, true, true);
+        let (ref_real, ref_imag, _) = reference_stft(&input, &window, 64, 16, true, true);
+        assert_eq!(shape, vec![33, 257]);
+        assert_close(&real, &ref_real, 1e-2);
+        assert_close(&imag, &ref_imag, 1e-2);
+    }
+
+    #[test]
+    #[should_panic(expected = "stft: signal too short")]
+    fn test_stft_short_signal_panics() {
+        let client = test_client();
+        let window = hann_window::<f32>(&client, 40);
+        stft::<f32>(&client, &ramp(10), &window, 40, 16, true, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "stft: hop_length must be > 0")]
+    fn test_stft_zero_hop_panics() {
+        let client = test_client();
+        let window = hann_window::<f32>(&client, 40);
+        stft::<f32>(&client, &ramp(80), &window, 40, 0, true, true);
     }
 }
