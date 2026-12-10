@@ -6,8 +6,27 @@ edition = "2024"
 authors = ["Adam Strojek <adam@strojek.info>"]
 license = "MIT"
 
+[features]
+burn = [
+    "dep:burn-tensor",
+    "dep:burn-backend",
+    "dep:burn-cubecl",
+    "dep:burn-fusion",
+    "dep:burn-ir",
+]
+
 [dependencies]
 cubecl = { version = "0.11.4", features = ["wgpu"] }
+burn-tensor = { version = "0.22.1", optional = true, default-features = false, features = [
+    "std",
+    "wgpu",
+    "fusion",
+    "extension",
+] }
+burn-backend = { version = "0.22.1", optional = true }
+burn-cubecl = { version = "0.22.1", optional = true, features = ["fusion"] }
+burn-fusion = { version = "0.22.1", optional = true }
+burn-ir = { version = "0.22.1", optional = true }
 
 # On macOS, we add the `wgpu-msl` feature for Metal support.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,3 +1,5 @@
+#[cfg(feature = "burn")]
+pub mod burn;
 pub mod config;
 pub mod convert;
 pub mod device;
