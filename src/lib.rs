@@ -1,4 +1,6 @@
+pub mod config;
 pub mod convert;
+pub mod device;
 pub mod fft;
 pub mod filter;
 pub mod ops;

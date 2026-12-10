@@ -1,0 +1,85 @@
+//! Configuration with librosa defaults.
+
+pub use crate::convert::MelFormula;
+
+/// Short-time Fourier transform parameters (`librosa.stft` defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StftConfig {
+    pub n_fft: usize,
+    pub hop_length: usize,
+    /// Reflect-pad `n_fft / 2` samples on both sides so frames are centred.
+    pub center: bool,
+    /// Return only the `1 + n_fft / 2` non-negative frequencies.
+    pub onesided: bool,
+}
+
+impl Default for StftConfig {
+    fn default() -> Self {
+        Self {
+            n_fft: 2048,
+            hop_length: 512,
+            center: true,
+            onesided: true,
+        }
+    }
+}
+
+/// Normalization of mel filters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MelNorm {
+    /// Triangles peak at 1.
+    None,
+    /// Each triangle is divided by its width in Hz (librosa `norm="slaney"`).
+    #[default]
+    Slaney,
+}
+
+/// Mel filterbank parameters (`librosa.filters.mel` defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MelConfig {
+    pub sample_rate: f32,
+    pub n_mels: usize,
+    pub fmin: f32,
+    /// Defaults to `sample_rate / 2`.
+    pub fmax: Option<f32>,
+    pub formula: MelFormula,
+    pub norm: MelNorm,
+}
+
+impl Default for MelConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 22_050.0,
+            n_mels: 128,
+            fmin: 0.0,
+            fmax: None,
+            formula: MelFormula::Slaney,
+            norm: MelNorm::Slaney,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_stft_defaults() {
+        let c = StftConfig::default();
+        assert_eq!(c.n_fft, 2048);
+        assert_eq!(c.hop_length, 512);
+        assert!(c.center);
+        assert!(c.onesided);
+    }
+
+    #[test]
+    fn test_mel_defaults() {
+        let c = MelConfig::default();
+        assert_eq!(c.sample_rate, 22_050.0);
+        assert_eq!(c.n_mels, 128);
+        assert_eq!(c.fmin, 0.0);
+        assert_eq!(c.fmax, None);
+        assert_eq!(c.formula, MelFormula::Slaney);
+        assert_eq!(c.norm, MelNorm::Slaney);
+    }
+}
