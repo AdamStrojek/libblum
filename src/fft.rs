@@ -65,29 +65,14 @@ pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
 #[cfg(test)]
 mod tests {
     use crate::test_utils::{assert_close, test_client};
-    use crate::window::hann_window;
-
     use super::*;
 
     #[test]
     fn test_fft() {
-        // >>> t = torch.arange(4)
-        // >>> t
-        // tensor([0, 1, 2, 3])
-        // >>> torch.fft.fft(t)
+        // >>> torch.fft.fft(torch.arange(4))
         // tensor([ 6.+0.j, -2.+2.j, -2.+0.j, -2.-2.j])
-        let client = test_client();
-
-        let input: Vec<f32> = (0..40).map(|x| x as f32).collect();
-        let window: Vec<f32> = hann_window::<f32>(&client, 40);
-        let input = input
-            .iter()
-            .zip(window.iter())
-            .map(|(x, y)| x * y)
-            .collect::<Vec<f32>>();
-
-        let (real, imag) = fft(&client, &input);
-        println!("Real: {real:?}");
-        // println!("Imag: {imag:?}");
+        let (real, imag) = fft(&test_client(), &[0.0, 1.0, 2.0, 3.0]);
+        assert_close(&real, &[6.0, -2.0, -2.0, -2.0], 1e-4);
+        assert_close(&imag, &[0.0, 2.0, 0.0, -2.0], 1e-4);
     }
 }

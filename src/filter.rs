@@ -156,25 +156,11 @@ mod tests {
         assert_eq!(&result, &expected);
     }
 
-    // #[test]
-    fn test_mel_small() {
-        let result = mel::<f32>(
-            &test_client(),
-            16_000.0,
-            40,
-            43,
-            0.0,
-            Some(8_000.0),
-            MelFormula::default(),
-        );
-
-        println!("mel {result:?}");
-    }
-
     #[test]
     fn test_mel() {
+        let client = test_client();
         let (weights, shape) = mel::<f32>(
-            &test_client(),
+            &client,
             16_000.0,
             400,
             80,
@@ -182,12 +168,29 @@ mod tests {
             Some(8_000.0),
             MelFormula::default(),
         );
+        assert_eq!(shape, vec![80, 201]);
+        assert!(
+            weights.iter().all(|w| (0.0..=1.0).contains(w)),
+            "weights outside [0, 1]"
+        );
 
-        println!("weights:");
-        for line in weights.chunks(shape[1]) {
-            println!("{line:?}");
+        // Adjacent triangles overlap so that, between the first and last filter centre,
+        // the weights of every FFT bin sum to one.
+        let mel_f = mel_frequencies::<f32>(&client, 82, 0.0, 8_000.0, MelFormula::Slaney);
+        let freqs = fft_frequencies::<f32>(&client, 16_000.0, 400);
+        let mut checked = 0;
+        for (k, &freq) in freqs.iter().enumerate() {
+            if freq < mel_f[1] || freq > mel_f[80] {
+                continue;
+            }
+            let column_sum: f32 = (0..80).map(|m| weights[m * 201 + k]).sum();
+            assert!(
+                (column_sum - 1.0).abs() < 1e-4,
+                "bin {k} ({freq} Hz): weights sum to {column_sum}"
+            );
+            checked += 1;
         }
-        println!("Shape: {shape:?}");
+        assert!(checked > 150, "only {checked} bins checked");
     }
 
     #[test]
