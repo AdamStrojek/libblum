@@ -34,10 +34,10 @@ fn stft_kernel<F: Float>(
 
     // Calculate FFT
     // Precompute the angle increment
-    let angle_increment = F::new(-2.0 * std::f32::consts::PI) / F::cast_from(n_fft);
+    let angle_increment = F::new(-2.0_f32 * std::f32::consts::PI) / F::cast_from(n_fft);
 
-    let mut real = F::new(0.0);
-    let mut imag = F::new(0.0);
+    let mut real = F::new(0.0_f32);
+    let mut imag = F::new(0.0_f32);
 
     #[unroll(true)]
     for k in 0..win_len {
@@ -114,7 +114,11 @@ pub fn stft<F: Float + CubeElement>(
     let output_imag = client.empty(n_freqs * n_frames * elem_size);
     // SAFETY: each handle holds n_freqs * n_frames elements, laid out row-major.
     let output_arg = |handle: &cubecl::server::Handle| unsafe {
-        TensorArg::from_raw_parts(handle.clone(), vec![n_frames, 1].into(), shape.clone().into())
+        TensorArg::from_raw_parts(
+            handle.clone(),
+            vec![n_frames, 1].into(),
+            shape.clone().into(),
+        )
     };
 
     let (count, dim) = cube_2d_count_and_dims(n_freqs as u32, n_frames as u32);
@@ -140,8 +144,8 @@ pub fn stft<F: Float + CubeElement>(
 
 #[cfg(test)]
 mod test {
-    use crate::test_utils::{assert_close, test_client};
     use crate::test_utils::reference_stft;
+    use crate::test_utils::{assert_close, test_client};
     use crate::{stft::*, window::hann_window};
 
     /// `torch.stft(arange(80), 40, 16, window=hann_window(40), return_complex=True)`

@@ -1,20 +1,22 @@
 use crate::util::cube_count_and_dim_1d;
 use cubecl::prelude::*;
 
+// #[cube] code cannot use iterator adaptors, so indexed loops are required.
+#[allow(clippy::needless_range_loop)]
 #[cube(launch_unchecked)]
 fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F]) {
     if (ABSOLUTE_POS_X as usize) >= input.len() {
         terminate!();
     }
 
-    let mut real = F::new(0.0);
-    let mut imag = F::new(0.0);
+    let mut real = F::new(0.0_f32);
+    let mut imag = F::new(0.0_f32);
 
     // Precompute the angle increment
     let n_fft = F::cast_from(input.len());
-    let angle_increment = F::new(-2.0 * std::f32::consts::PI) / n_fft;
+    let angle_increment = F::new(-2.0_f32 * std::f32::consts::PI) / n_fft;
 
-    let n = (ABSOLUTE_POS_X as usize);
+    let n = ABSOLUTE_POS_X as usize;
 
     // #[unroll(true)]
     for k in 0..input.len() {
@@ -26,8 +28,8 @@ fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F
     }
 
     // Store the real and imaginary parts in an interleaved manner
-    output_real[(ABSOLUTE_POS_X as usize)] = F::cast_from(real); // Real part
-    output_imag[(ABSOLUTE_POS_X as usize)] = F::cast_from(imag); // Imaginary part
+    output_real[ABSOLUTE_POS_X as usize] = F::cast_from(real); // Real part
+    output_imag[ABSOLUTE_POS_X as usize] = F::cast_from(imag); // Imaginary part
 }
 
 pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
@@ -64,8 +66,8 @@ pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::{assert_close, test_client};
     use super::*;
+    use crate::test_utils::{assert_close, test_client};
 
     #[test]
     fn test_fft() {

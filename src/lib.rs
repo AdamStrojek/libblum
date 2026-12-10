@@ -1,5 +1,3 @@
-#![allow(unused)]
-
 pub mod convert;
 pub mod fft;
 pub mod filter;

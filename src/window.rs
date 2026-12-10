@@ -14,7 +14,7 @@ fn hann_window_kernel<F: Float>(output: &mut [F]) {
     let window_length = F::cast_from(output.len());
     let x = pi_const / window_length;
 
-    output[ABSOLUTE_POS] = F::powf(F::sin(F::cast_from(ABSOLUTE_POS) * x), F::new(2.));
+    output[ABSOLUTE_POS] = F::powf(F::sin(F::cast_from(ABSOLUTE_POS) * x), F::new(2.0_f32));
 }
 
 pub fn hann_window<F: Float + CubeElement>(client: &Client, window_size: usize) -> Vec<F> {

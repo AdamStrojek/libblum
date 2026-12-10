@@ -1,4 +1,4 @@
-use std::{default, f32};
+use std::f32;
 
 use cubecl::prelude::*;
 
@@ -22,11 +22,7 @@ const MIN_LOG_MEL: f32 = (MIN_LOG_HZ - F_MIN) / F_SP;
 const LOG_STEP: f32 = 0.068751775;
 
 #[cube(launch_unchecked)]
-fn hz_to_mel_kernel<F: Float>(
-    input: &[F],
-    output: &mut [F],
-    #[comptime] formula: MelFormula,
-) {
+fn hz_to_mel_kernel<F: Float>(input: &[F], output: &mut [F], #[comptime] formula: MelFormula) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
@@ -42,8 +38,8 @@ fn hz_to_mel_kernel<F: Float>(
             };
         }
         MelFormula::HTK => {
-            output[ABSOLUTE_POS] = F::new(2595.0)
-                * F::ln(F::new(1.0) + input[ABSOLUTE_POS] / F::new(700.0))
+            output[ABSOLUTE_POS] = F::new(2595.0_f32)
+                * F::ln(F::new(1.0_f32) + input[ABSOLUTE_POS] / F::new(700.0_f32))
                 / F::new(f32::consts::LN_10);
         }
     };
@@ -54,7 +50,6 @@ pub fn hz_to_mel<F: Float + CubeElement>(
     input: &[F],
     formula: MelFormula,
 ) -> Vec<F> {
-
     let input_handle = client.create_from_slice(F::as_bytes(input));
     if input.is_empty() {
         return Vec::new();
@@ -79,11 +74,7 @@ pub fn hz_to_mel<F: Float + CubeElement>(
 }
 
 #[cube(launch_unchecked)]
-fn mel_to_hz_kernel<F: Float>(
-    input: &[F],
-    output: &mut [F],
-    #[comptime] formula: MelFormula,
-) {
+fn mel_to_hz_kernel<F: Float>(input: &[F], output: &mut [F], #[comptime] formula: MelFormula) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
@@ -100,8 +91,9 @@ fn mel_to_hz_kernel<F: Float>(
             };
         }
         MelFormula::HTK => {
-            output[ABSOLUTE_POS] = F::new(700.0)
-                * (F::powf(F::new(10.0), input[ABSOLUTE_POS] / F::new(2595.0)) - F::new(1.0));
+            output[ABSOLUTE_POS] = F::new(700.0_f32)
+                * (F::powf(F::new(10.0_f32), input[ABSOLUTE_POS] / F::new(2595.0_f32))
+                    - F::new(1.0_f32));
         }
     };
 }
@@ -111,7 +103,6 @@ pub fn mel_to_hz<F: Float + CubeElement>(
     input: &[F],
     formula: MelFormula,
 ) -> Vec<F> {
-
     let input_handle = client.create_from_slice(F::as_bytes(input));
     if input.is_empty() {
         return Vec::new();
@@ -144,16 +135,16 @@ pub fn mel_frequencies<F: Float + CubeElement>(
 ) -> Vec<F> {
     assert!(n_mels >= 1, "mel_frequencies: n_mels must be >= 1");
 
-    let mut min_max_mel = hz_to_mel::<F>(client, &[fmin, fmax], formula);
+    let min_max_mel = hz_to_mel::<F>(client, &[fmin, fmax], formula);
     let [min_mel, max_mel] = min_max_mel[..] else {
         panic!()
     };
 
     // TODO Rewrite in kernel
     let step = if n_mels > 1 {
-        (max_mel - min_mel) / F::new(n_mels as f32 - 1.0)
+        (max_mel - min_mel) / F::new(n_mels as f32 - 1.0_f32)
     } else {
-        F::new(0.0)
+        F::new(0.0_f32)
     };
     let mels = (0..n_mels)
         .map(|i| min_mel + step * F::new(i as f32))
@@ -164,80 +155,52 @@ pub fn mel_frequencies<F: Float + CubeElement>(
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::{assert_close, test_client};
     use super::*;
+    use crate::test_utils::{assert_close, test_client};
 
     #[test]
     fn test_hz_to_mel_0() {
-        let result = hz_to_mel::<f32>(
-            &test_client(),
-            &[0.0],
-            MelFormula::Slaney,
-        );
+        let result = hz_to_mel::<f32>(&test_client(), &[0.0], MelFormula::Slaney);
 
         assert_eq!(&result, &[0.0]);
     }
 
     #[test]
     fn test_hz_to_mel_100() {
-        let result = hz_to_mel::<f32>(
-            &test_client(),
-            &[100.0],
-            MelFormula::Slaney,
-        );
+        let result = hz_to_mel::<f32>(&test_client(), &[100.0], MelFormula::Slaney);
 
         assert_eq!(&result, &[1.5]);
     }
 
     #[test]
     fn test_hz_to_mel_8000() {
-        let result = hz_to_mel::<f32>(
-            &test_client(),
-            &[8_000.0],
-            MelFormula::Slaney,
-        );
+        let result = hz_to_mel::<f32>(&test_client(), &[8_000.0], MelFormula::Slaney);
 
         assert_eq!(&result, &[45.245644]);
     }
 
     #[test]
     fn test_hz_to_mel_0_8000() {
-        let result = hz_to_mel::<f32>(
-            &test_client(),
-            &[0.0, 8_000.0],
-            MelFormula::Slaney,
-        );
+        let result = hz_to_mel::<f32>(&test_client(), &[0.0, 8_000.0], MelFormula::Slaney);
 
         assert_eq!(&result, &[0.0, 45.245644]);
     }
 
     #[test]
     fn test_mel_to_hz_0() {
-        let result = mel_to_hz::<f32>(
-            &test_client(),
-            &[0.0],
-            MelFormula::Slaney,
-        );
+        let result = mel_to_hz::<f32>(&test_client(), &[0.0], MelFormula::Slaney);
         assert_eq!(&result, &[0.0]);
     }
 
     #[test]
     fn test_mel_to_hz_1_5() {
-        let result = mel_to_hz::<f32>(
-            &test_client(),
-            &[1.5],
-            MelFormula::Slaney,
-        );
+        let result = mel_to_hz::<f32>(&test_client(), &[1.5], MelFormula::Slaney);
         assert_eq!(&result, &[100.0]);
     }
 
     #[test]
     fn test_mel_to_hz_45_245644() {
-        let result = mel_to_hz::<f32>(
-            &test_client(),
-            &[45.245644],
-            MelFormula::Slaney,
-        );
+        let result = mel_to_hz::<f32>(&test_client(), &[45.245644], MelFormula::Slaney);
         // Due to precision, we expect a value close to 8000.0
         assert!(
             (result[0] - 8000.0).abs() < 1e-2,
@@ -253,8 +216,7 @@ mod tests {
         let client = test_client();
 
         let mels = hz_to_mel::<_>(&client, freqs, MelFormula::Slaney);
-        let freqs_hat =
-            mel_to_hz::<_>(&client, &mels, MelFormula::Slaney);
+        let freqs_hat = mel_to_hz::<_>(&client, &mels, MelFormula::Slaney);
 
         freqs.iter().zip(freqs_hat.iter()).for_each(|(a, b)| {
             assert!((a - b).abs() < 1e-2, "a: {}, b: {}", a, b);

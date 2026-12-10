@@ -1,8 +1,7 @@
-use cubecl::{num_traits::ToPrimitive, prelude::*};
+use cubecl::prelude::*;
 
 use crate::{
     convert::{MelFormula, mel_frequencies},
-    ops::{diff, diff_kernel, subtract_outer, subtract_outer_kernel},
     util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
 };
 
@@ -12,7 +11,8 @@ fn fft_frequencies_kernel<F: Float>(output: &mut [F], sample_rate: f32, #[compti
         terminate!();
     }
 
-    output[ABSOLUTE_POS] = F::cast_from(ABSOLUTE_POS) * F::cast_from(sample_rate) / F::cast_from(n_fft);
+    output[ABSOLUTE_POS] =
+        F::cast_from(ABSOLUTE_POS) * F::cast_from(sample_rate) / F::cast_from(n_fft);
 }
 
 pub fn fft_frequencies<F: Float + CubeElement>(
@@ -55,17 +55,18 @@ fn mel_kernel<F: Float>(
     //     # .. then intersect them with each other and zero
     //     weights[i] = np.maximum(0, np.minimum(lower, upper))
     if (ABSOLUTE_POS_X as usize) < mel_f.len() && (ABSOLUTE_POS_Y as usize) < fftfreqs.len() {
-        let ramps = mel_f[(ABSOLUTE_POS_X as usize)] - fftfreqs[(ABSOLUTE_POS_Y as usize)];
-        let ramps_plus2 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - fftfreqs[(ABSOLUTE_POS_Y as usize)];
+        let ramps = mel_f[ABSOLUTE_POS_X as usize] - fftfreqs[ABSOLUTE_POS_Y as usize];
+        let ramps_plus2 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - fftfreqs[ABSOLUTE_POS_Y as usize];
 
-        let fdiff = mel_f[(ABSOLUTE_POS_X as usize) + 1] - mel_f[(ABSOLUTE_POS_X as usize)];
-        let fdiff_plus1 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - mel_f[(ABSOLUTE_POS_X as usize) + 1];
+        let fdiff = mel_f[(ABSOLUTE_POS_X as usize) + 1] - mel_f[ABSOLUTE_POS_X as usize];
+        let fdiff_plus1 =
+            mel_f[(ABSOLUTE_POS_X as usize) + 2] - mel_f[(ABSOLUTE_POS_X as usize) + 1];
 
         let lower = -ramps / fdiff;
         let upper = ramps_plus2 / fdiff_plus1;
         let idx = output.stride(0) * (ABSOLUTE_POS_X as usize)
             + output.stride(1) * (ABSOLUTE_POS_Y as usize);
-        output[idx] = F::max(F::new(0.0), F::min(lower, upper));
+        output[idx] = F::max(F::new(0.0_f32), F::min(lower, upper));
     }
 }
 
@@ -79,8 +80,7 @@ pub fn mel<F: Float + CubeElement>(
     formula: MelFormula, // TODO: norm: Optional[Union[Literal["slaney"], float]] = "slaney",
 ) -> (Vec<F>, Vec<usize>) {
     // https://github.com/librosa/librosa/blob/main/librosa/filters.py#L128
-    let fmax = fmax.unwrap_or_else(|| sample_rate / F::new(2.0));
-
+    let fmax = fmax.unwrap_or_else(|| sample_rate / F::new(2.0_f32));
 
     // # Center freqs of each FFT bin
     let fftfreqs_len = (1 + n_fft / 2) as usize;
@@ -131,15 +131,14 @@ pub fn mel<F: Float + CubeElement>(
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::{assert_close, test_client};
     use super::*;
+    use crate::test_utils::test_client;
 
     #[test]
     fn test_fft_frequencies_even() {
         let sr = 22000.0;
         let n_fft = 10;
-        let result =
-            fft_frequencies::<f32>(&test_client(), sr, n_fft);
+        let result = fft_frequencies::<f32>(&test_client(), sr, n_fft);
         let expected = [0.0, 2200.0, 4400.0, 6600.0, 8800.0, 11000.0];
         assert_eq!(result.len(), expected.len());
         assert_eq!(&result, &expected);
@@ -149,8 +148,7 @@ mod tests {
     fn test_fft_frequencies_odd() {
         let sr = 22000.0;
         let n_fft = 11;
-        let result =
-            fft_frequencies::<f32>(&test_client(), sr, n_fft);
+        let result = fft_frequencies::<f32>(&test_client(), sr, n_fft);
         let expected = [0.0, 2000.0, 4000.0, 6000.0, 8000.0, 10000.0];
         assert_eq!(result.len(), expected.len());
         assert_eq!(&result, &expected);
