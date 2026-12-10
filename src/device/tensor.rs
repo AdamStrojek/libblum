@@ -117,6 +117,22 @@ impl<F: Float + CubeElement> DeviceTensor<F> {
         // SAFETY: the handle holds exactly `len()` elements of `F`.
         unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.len()) }
     }
+
+    /// The buffer as a tensor kernel argument with contiguous row-major strides.
+    pub(crate) fn tensor_arg(&self) -> TensorArg {
+        let mut strides = vec![1usize; self.shape.len()];
+        for i in (0..self.shape.len().saturating_sub(1)).rev() {
+            strides[i] = strides[i + 1] * self.shape[i + 1];
+        }
+        // SAFETY: the handle holds `len()` elements laid out row-major for `shape`.
+        unsafe {
+            TensorArg::from_raw_parts(
+                self.handle.clone(),
+                strides.into(),
+                self.shape.clone().into(),
+            )
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,283 @@
+use cubecl::prelude::*;
+
+use super::DeviceTensor;
+use crate::{
+    config::StftConfig,
+    util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
+};
+
+/// Real and imaginary parts of an STFT, each `[batch, n_freqs, n_frames]`.
+#[derive(Clone, Debug)]
+pub struct StftOutput<F> {
+    pub real: DeviceTensor<F>,
+    pub imag: DeviceTensor<F>,
+}
+
+/// Reflect-pads every row of a `[batch, samples]` buffer by `pad` on both sides.
+#[cube(launch_unchecked)]
+fn pad_reflect_kernel<F: Float>(input: &[F], output: &mut [F], samples: u32, pad: u32) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let samples = samples as usize;
+    let pad = pad as usize;
+    let padded = samples + 2 * pad;
+    let row = ABSOLUTE_POS / padded;
+    let j = ABSOLUTE_POS % padded;
+
+    let mut src = j - pad;
+    if j < pad {
+        src = pad - j;
+    } else if j >= pad + samples {
+        src = 2 * (samples - 1) - (j - pad);
+    }
+    output[ABSOLUTE_POS] = input[row * samples + src];
+}
+
+/// One unit per (frequency, frame, batch) computes a windowed DFT bin.
+#[cube(launch_unchecked)]
+fn stft_kernel<F: Float>(
+    input: &[F],
+    window: &[F],
+    real: &mut Tensor<F>,
+    imag: &mut Tensor<F>,
+    #[comptime] n_fft: usize,
+    hop_length: u32,
+    padded_len: u32,
+) {
+    let f = ABSOLUTE_POS_X as usize;
+    let t = ABSOLUTE_POS_Y as usize;
+    let b = ABSOLUTE_POS_Z as usize;
+    if b >= real.shape(0) || f >= real.shape(1) || t >= real.shape(2) {
+        terminate!();
+    }
+
+    let start = b * (padded_len as usize) + t * (hop_length as usize);
+    let angle_step = F::new(-2.0_f32 * core::f32::consts::PI) / F::cast_from(n_fft);
+    let mut re = F::new(0.0_f32);
+    let mut im = F::new(0.0_f32);
+    for k in 0..n_fft {
+        let x = input[start + k] * window[k];
+        // Exact integer phase keeps the angle small, so f32 stays accurate for large n_fft.
+        let angle = angle_step * F::cast_from((k * f) % n_fft);
+        re += x * F::cos(angle);
+        im += x * F::sin(angle);
+    }
+
+    let idx = b * real.stride(0) + f * real.stride(1) + t * real.stride(2);
+    real[idx] = re;
+    imag[idx] = im;
+}
+
+/// Short-time Fourier transform of a batch of signals.
+///
+/// `signals` is `[batch, samples]` (or `[samples]` for a single signal) and `window` is
+/// `[n_fft]`. Returns real and imaginary parts, each `[batch, n_freqs, n_frames]`, matching
+/// `torch.stft` with `pad_mode="reflect"`.
+pub fn stft<F: Float + CubeElement>(
+    signals: &DeviceTensor<F>,
+    window: &DeviceTensor<F>,
+    config: &StftConfig,
+) -> StftOutput<F> {
+    let StftConfig {
+        n_fft,
+        hop_length,
+        center,
+        onesided,
+    } = *config;
+    assert!(n_fft > 0, "device::stft: n_fft must be > 0");
+    assert!(hop_length > 0, "device::stft: hop_length must be > 0");
+    assert_eq!(
+        window.shape(),
+        &[n_fft],
+        "device::stft: window must have shape [n_fft] = [{n_fft}]"
+    );
+    let (batch, samples) = match *signals.shape() {
+        [samples] => (1, samples),
+        [batch, samples] => (batch, samples),
+        ref shape => panic!("device::stft: signals must be [batch, samples], got {shape:?}"),
+    };
+    assert!(
+        batch <= 65_535,
+        "device::stft: batch must be <= 65535, got {batch}"
+    );
+    let client = signals.client();
+
+    let padded = if center {
+        let pad = n_fft / 2;
+        assert!(
+            samples > pad,
+            "device::stft: signal too short for reflect padding ({samples} samples, need > {pad})"
+        );
+        let padded = DeviceTensor::<F>::empty(client, [batch, samples + 2 * pad]);
+        let (count, dim) = cube_count_and_dim_1d(padded.len());
+        unsafe {
+            pad_reflect_kernel::launch_unchecked::<F>(
+                client,
+                count,
+                dim,
+                signals.buffer_arg(),
+                padded.buffer_arg(),
+                samples as u32,
+                pad as u32,
+            );
+        }
+        padded
+    } else {
+        assert!(
+            samples >= n_fft,
+            "device::stft: signal too short ({samples} samples, need >= n_fft = {n_fft})"
+        );
+        signals.clone().reshape([batch, samples])
+    };
+    let padded_len = padded.shape()[1];
+
+    let n_freqs = if onesided { n_fft / 2 + 1 } else { n_fft };
+    let n_frames = 1 + (padded_len - n_fft) / hop_length;
+    let real = DeviceTensor::<F>::empty(client, [batch, n_freqs, n_frames]);
+    let imag = DeviceTensor::<F>::empty(client, [batch, n_freqs, n_frames]);
+
+    let (count, dim) = cube_2d_count_and_dims(n_freqs as u32, n_frames as u32);
+    let CubeCount::Static(cubes_x, cubes_y, _) = count else {
+        unreachable!("cube_2d_count_and_dims returns a static count")
+    };
+    unsafe {
+        stft_kernel::launch_unchecked::<F>(
+            client,
+            CubeCount::Static(cubes_x, cubes_y, batch as u32),
+            dim,
+            padded.buffer_arg(),
+            window.buffer_arg(),
+            real.tensor_arg(),
+            imag.tensor_arg(),
+            n_fft,
+            hop_length as u32,
+            padded_len as u32,
+        );
+    }
+
+    StftOutput { real, imag }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        device::hann_window,
+        test_utils::{assert_close, reference_stft, test_client},
+    };
+
+    fn sine(freq: f32, sr: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|t| (2.0 * core::f32::consts::PI * freq * t as f32 / sr).sin())
+            .collect()
+    }
+
+    /// Slice `[b, :, :]` of a `[batch, freqs, frames]` buffer.
+    fn row(data: &[f32], b: usize, per_row: usize) -> &[f32] {
+        &data[b * per_row..(b + 1) * per_row]
+    }
+
+    #[test]
+    fn test_batch_matches_reference_per_row() {
+        let client = test_client();
+        let rows: Vec<Vec<f32>> = [440.0, 1000.0, 3000.0]
+            .iter()
+            .map(|&f| sine(f, 16_000.0, 1000))
+            .collect();
+        let flat: Vec<f32> = rows.concat();
+        let signals = DeviceTensor::from_slice(&client, &flat, [3, 1000]);
+        let window = hann_window::<f32>(&client, 256);
+        let config = StftConfig {
+            n_fft: 256,
+            hop_length: 64,
+            ..Default::default()
+        };
+
+        let out = stft(&signals, &window, &config);
+        assert_eq!(out.real.shape(), &[3, 129, 16]);
+        assert_eq!(out.imag.shape(), &[3, 129, 16]);
+
+        let (real, imag) = (out.real.to_vec(), out.imag.to_vec());
+        let host_window = window.to_vec();
+        for (b, signal) in rows.iter().enumerate() {
+            let (ref_real, ref_imag, shape) =
+                reference_stft(signal, &host_window, 256, 64, true, true);
+            assert_eq!(shape, [129, 16]);
+            assert_close(row(&real, b, 129 * 16), &ref_real, 1e-2);
+            assert_close(row(&imag, b, 129 * 16), &ref_imag, 1e-2);
+        }
+    }
+
+    #[test]
+    fn test_default_config_matches_reference() {
+        let client = test_client();
+        let sr = 22_050.0f32;
+        let signal: Vec<f32> = (0..22_050)
+            .map(|i| {
+                let t = i as f32 / sr;
+                (2.0 * core::f32::consts::PI * (100.0 + 2000.0 * t) * t).sin()
+            })
+            .collect();
+        let config = StftConfig::default();
+        let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
+        let window = hann_window::<f32>(&client, config.n_fft);
+
+        let start = std::time::Instant::now();
+        let out = stft(&signals, &window, &config);
+        let real = out.real.to_vec();
+        let elapsed = start.elapsed();
+        eprintln!("default-config stft (first call, incl. compile): {elapsed:?}");
+        assert!(elapsed.as_secs() < 30, "first call took {elapsed:?}");
+        assert_eq!(out.real.shape(), &[1, 1025, 44]);
+
+        let (ref_real, ref_imag, _) =
+            reference_stft(&signal, &window.to_vec(), 2048, 512, true, true);
+        let scale = ref_real
+            .iter()
+            .chain(&ref_imag)
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert_close(&real, &ref_real, 1e-3 * scale);
+        assert_close(&out.imag.to_vec(), &ref_imag, 1e-3 * scale);
+    }
+
+    #[test]
+    fn test_not_centered_batch() {
+        let client = test_client();
+        let first: Vec<f32> = (0..80).map(|x| x as f32).collect();
+        let second: Vec<f32> = first.iter().map(|x| x * 2.0).collect();
+        let signals =
+            DeviceTensor::from_slice(&client, &[first.clone(), second.clone()].concat(), [2, 80]);
+        let window = hann_window::<f32>(&client, 40);
+        let config = StftConfig {
+            n_fft: 40,
+            hop_length: 16,
+            center: false,
+            onesided: true,
+        };
+
+        let out = stft(&signals, &window, &config);
+        assert_eq!(out.real.shape(), &[2, 21, 3]);
+        let (real, imag) = (out.real.to_vec(), out.imag.to_vec());
+        for (b, signal) in [first, second].iter().enumerate() {
+            let (ref_real, ref_imag, _) =
+                reference_stft(signal, &window.to_vec(), 40, 16, false, true);
+            assert_close(row(&real, b, 21 * 3), &ref_real, 1e-3);
+            assert_close(row(&imag, b, 21 * 3), &ref_imag, 1e-3);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "device::stft: hop_length must be > 0")]
+    fn test_zero_hop_panics() {
+        let client = test_client();
+        let signals = DeviceTensor::<f32>::from_slice(&client, &[0.0; 100], [1, 100]);
+        let window = hann_window::<f32>(&client, 40);
+        let config = StftConfig {
+            n_fft: 40,
+            hop_length: 0,
+            ..Default::default()
+        };
+        stft(&signals, &window, &config);
+    }
+}

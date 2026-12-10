@@ -1,57 +1,14 @@
 use cubecl::prelude::*;
 
-use crate::util::cube_2d_count_and_dims;
+use crate::{
+    config::StftConfig,
+    device::{self, DeviceTensor},
+};
 
-#[cube(launch_unchecked)]
-fn stft_kernel<F: Float>(
-    input: &[F],
-    window: &[F],
-    output_real: &mut Tensor<F>,
-    output_imag: &mut Tensor<F>,
-    #[comptime] n_fft: usize,
-    #[comptime] hop_length: usize,
-) {
-    // TODO: Originally PyTorch accept Tensor here where dim=[n_batch, wav] for batch processing
-    // currently I don't need to process multiple signals or one signal split into multiple batches
-    // PyTorch accepts window_size or window itself, to not complicate interface window need to
-    // be generated outside of this function and provided as array, this allows you to choose
-    // what window function you will use and also will allow you to cache window content for
-    // later use
-    let win_len = n_fft;
-
-    let ω = ABSOLUTE_POS_X as usize;
-    let m = ABSOLUTE_POS_Y as usize;
-    if ω >= output_real.shape(0) || m >= output_real.shape(1) {
-        terminate!();
-    }
-    let seg_start = m * hop_length;
-
-    // Prepare segment
-    let mut segment = Array::<F>::new(win_len);
-    for i in 0..win_len {
-        segment[i] = input[seg_start + i] * window[i];
-    }
-
-    // Calculate FFT
-    // Precompute the angle increment
-    let angle_increment = F::new(-2.0_f32 * std::f32::consts::PI) / F::cast_from(n_fft);
-
-    let mut real = F::new(0.0_f32);
-    let mut imag = F::new(0.0_f32);
-
-    #[unroll(true)]
-    for k in 0..win_len {
-        let angle = angle_increment * F::cast_from(k) * F::cast_from(ω);
-        real += segment[k] * F::cos(angle);
-        imag += segment[k] * F::sin(angle);
-    }
-
-    let real_idx = m * output_real.stride(1) + ω * output_real.stride(0);
-    output_real[real_idx] = real;
-    let imag_idx = m * output_imag.stride(1) + ω * output_imag.stride(0);
-    output_imag[imag_idx] = imag;
-}
-
+/// Short-time Fourier transform of one signal, read back to the host.
+///
+/// Returns `(real, imag, [n_freqs, n_frames])` in row-major order. See [`device::stft`] for the
+/// batched device version.
 pub fn stft<F: Float + CubeElement>(
     client: &Client,
     input: &[F],
@@ -61,85 +18,34 @@ pub fn stft<F: Float + CubeElement>(
     centered: bool,  // In PyTorch by default true
     one_sided: bool, // In PyTorch default to true
 ) -> (Vec<F>, Vec<F>, Vec<usize>) {
-    // # Prepare data
-    // Currently we support only window length equals to n_fft
-    // Later we can pad window with zeros to match n_fft
-    assert_eq!(window.len(), n_fft);
-
+    assert_eq!(window.len(), n_fft, "stft: window length must equal n_fft");
     assert!(hop_length > 0, "stft: hop_length must be > 0");
-
-    let signal: Vec<F> = if centered {
-        // Reflect padding, like torch.stft(center=True, pad_mode="reflect").
-        // TODO: Allow to configure behavior of padding
-        let pad = n_fft / 2;
+    if centered {
         assert!(
-            input.len() > pad,
-            "stft: signal too short for reflect padding ({} samples, need > {pad})",
-            input.len()
+            input.len() > n_fft / 2,
+            "stft: signal too short for reflect padding ({} samples, need > {})",
+            input.len(),
+            n_fft / 2
         );
-        let mut padded = Vec::with_capacity(input.len() + 2 * pad);
-        padded.extend(input[1..=pad].iter().rev());
-        padded.extend_from_slice(input);
-        padded.extend(input[input.len() - pad - 1..input.len() - 1].iter().rev());
-        padded
     } else {
         assert!(
             input.len() >= n_fft,
             "stft: signal too short ({} samples, need >= n_fft = {n_fft})",
             input.len()
         );
-        input.to_vec()
-    };
-
-    let input_size = signal.len();
-
-    // # Configure CubeCL
-
-    let elem_size = core::mem::size_of::<F>();
-    // ## Inputs
-    let input_handle = client.create_from_slice(F::as_bytes(&signal));
-    let window_handle = client.create_from_slice(F::as_bytes(window));
-
-    // ## Outputs
-    // Shape:
-    // From PyTensor: https://docs.pytorch.org/docs/stable/generated/torch.stft.html
-    // N is the number of frequency samples, (n_fft // 2) + 1 for onesided=True, or otherwise n_fft.
-    // T is the number of frames, 1 + L // hop_length for center=True,
-    // or 1 + (L - n_fft) // hop_length otherwise.
-    let n_freqs = if one_sided { 1 + n_fft / 2 } else { n_fft };
-    let n_frames = 1 + (input_size - n_fft) / hop_length;
-
-    let shape = vec![n_freqs, n_frames];
-    let output_real = client.empty(n_freqs * n_frames * elem_size);
-    let output_imag = client.empty(n_freqs * n_frames * elem_size);
-    // SAFETY: each handle holds n_freqs * n_frames elements, laid out row-major.
-    let output_arg = |handle: &cubecl::server::Handle| unsafe {
-        TensorArg::from_raw_parts(
-            handle.clone(),
-            vec![n_frames, 1].into(),
-            shape.clone().into(),
-        )
-    };
-
-    let (count, dim) = cube_2d_count_and_dims(n_freqs as u32, n_frames as u32);
-    unsafe {
-        stft_kernel::launch_unchecked::<F>(
-            client,
-            count,
-            dim,
-            BufferArg::from_raw_parts(input_handle.clone(), input_size),
-            BufferArg::from_raw_parts(window_handle.clone(), window.len()),
-            output_arg(&output_real),
-            output_arg(&output_imag),
-            n_fft,
-            hop_length,
-        );
     }
 
-    let real_result = F::from_bytes(&client.read_one_unchecked(output_real)).to_vec();
-    let imag_result = F::from_bytes(&client.read_one_unchecked(output_imag)).to_vec();
-
-    (real_result, imag_result, shape)
+    let signals = DeviceTensor::from_slice(client, input, [1, input.len()]);
+    let window = DeviceTensor::from_slice(client, window, [n_fft]);
+    let config = StftConfig {
+        n_fft,
+        hop_length,
+        center: centered,
+        onesided: one_sided,
+    };
+    let out = device::stft(&signals, &window, &config);
+    let shape = out.real.shape()[1..].to_vec();
+    (out.real.to_vec(), out.imag.to_vec(), shape)
 }
 
 #[cfg(test)]
@@ -198,8 +104,14 @@ mod test {
 
         let (expected_real, expected_imag) = torch_expected();
 
-        assert_close(&real_result, &expected_real, 1e-4);
-        assert_close(&imag_result, &expected_imag, 1e-4);
+        // The literals are torch f32 output printed to 4 decimals and deviate from the exact
+        // values by up to ~5e-4, so they get a loose bound; the f64 reference gets a strict one.
+        assert_close(&real_result, &expected_real, 1e-3);
+        assert_close(&imag_result, &expected_imag, 1e-3);
+
+        let (ref_real, ref_imag, _) = reference_stft(&input, &window, 40, 16, true, true);
+        assert_close(&real_result, &ref_real, 1e-4);
+        assert_close(&imag_result, &ref_imag, 1e-4);
 
         assert_eq!(&shape, &[21, 6])
     }
