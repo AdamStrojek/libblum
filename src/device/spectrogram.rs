@@ -1,0 +1,225 @@
+use cubecl::prelude::*;
+
+use super::{DeviceTensor, StftOutput, hann_window, mel_filterbank, stft};
+use crate::{
+    config::{MelConfig, StftConfig},
+    util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
+};
+
+#[cube(launch_unchecked)]
+fn power_kernel<F: Float>(real: &[F], imag: &[F], output: &mut [F]) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
+    let (re, im) = (real[ABSOLUTE_POS], imag[ABSOLUTE_POS]);
+    output[ABSOLUTE_POS] = re * re + im * im;
+}
+
+/// Power spectrogram `re² + im²`, same shape as the STFT parts.
+pub fn power_spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>) -> DeviceTensor<F> {
+    let output = DeviceTensor::<F>::empty(stft.real.client(), stft.real.shape());
+    if output.is_empty() {
+        return output;
+    }
+    let (count, dim) = cube_count_and_dim_1d(output.len());
+    unsafe {
+        power_kernel::launch_unchecked::<F>(
+            stft.real.client(),
+            count,
+            dim,
+            stft.real.buffer_arg(),
+            stft.imag.buffer_arg(),
+            output.buffer_arg(),
+        );
+    }
+    output
+}
+
+/// out[b, m, t] = Σ_f filterbank[m, f] · spec[b, f, t]
+#[cube(launch_unchecked)]
+fn apply_filterbank_kernel<F: Float>(
+    filterbank: &Tensor<F>,
+    spec: &Tensor<F>,
+    output: &mut Tensor<F>,
+) {
+    let t = ABSOLUTE_POS_X as usize;
+    let m = ABSOLUTE_POS_Y as usize;
+    let b = ABSOLUTE_POS_Z as usize;
+    if b >= output.shape(0) || m >= output.shape(1) || t >= output.shape(2) {
+        terminate!();
+    }
+
+    let mut acc = F::new(0.0_f32);
+    for f in 0..filterbank.shape(1) {
+        acc += filterbank[m * filterbank.stride(0) + f * filterbank.stride(1)]
+            * spec[b * spec.stride(0) + f * spec.stride(1) + t * spec.stride(2)];
+    }
+    let idx = b * output.stride(0) + m * output.stride(1) + t * output.stride(2);
+    output[idx] = acc;
+}
+
+/// Applies a `[n_mels, n_freqs]` filterbank to a `[batch, n_freqs, n_frames]` spectrogram,
+/// giving `[batch, n_mels, n_frames]`.
+pub fn apply_filterbank<F: Float + CubeElement>(
+    filterbank: &DeviceTensor<F>,
+    spec: &DeviceTensor<F>,
+) -> DeviceTensor<F> {
+    let (&[n_mels, n_freqs], &[batch, spec_freqs, n_frames]) = (filterbank.shape(), spec.shape())
+    else {
+        panic!(
+            "device::apply_filterbank: expected filterbank [n_mels, n_freqs] and spec \
+             [batch, n_freqs, n_frames], got {:?} and {:?}",
+            filterbank.shape(),
+            spec.shape()
+        );
+    };
+    assert_eq!(
+        n_freqs, spec_freqs,
+        "device::apply_filterbank: filterbank has {n_freqs} frequencies, spec has {spec_freqs}"
+    );
+    assert!(
+        batch <= 65_535,
+        "device::apply_filterbank: batch must be <= 65535, got {batch}"
+    );
+
+    let client = spec.client();
+    let output = DeviceTensor::<F>::empty(client, [batch, n_mels, n_frames]);
+    if output.is_empty() {
+        return output;
+    }
+    let (count, dim) = cube_2d_count_and_dims(n_frames as u32, n_mels as u32);
+    let CubeCount::Static(cubes_x, cubes_y, _) = count else {
+        unreachable!("cube_2d_count_and_dims returns a static count")
+    };
+    unsafe {
+        apply_filterbank_kernel::launch_unchecked::<F>(
+            client,
+            CubeCount::Static(cubes_x, cubes_y, batch as u32),
+            dim,
+            filterbank.tensor_arg(),
+            spec.tensor_arg(),
+            output.tensor_arg(),
+        );
+    }
+    output
+}
+
+/// Mel spectrogram of a batch of signals (like `librosa.feature.melspectrogram` with a Hann
+/// window and power 2). `signals` is `[batch, samples]`; returns `[batch, n_mels, n_frames]`.
+pub fn melspectrogram<F: Float + CubeElement>(
+    signals: &DeviceTensor<F>,
+    stft_config: &StftConfig,
+    mel_config: &MelConfig,
+) -> DeviceTensor<F> {
+    let client = signals.client();
+    let window = hann_window::<F>(client, stft_config.n_fft);
+    let spec = stft(signals, &window, stft_config);
+    let power = power_spectrogram(&spec);
+    let filterbank = mel_filterbank::<F>(client, stft_config.n_fft, mel_config);
+    apply_filterbank(&filterbank, &power)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        device::{hann_window, mel_filterbank, stft},
+        test_utils::{assert_close, reference_stft, test_client},
+    };
+
+    fn signal(seed: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                (2.0 * core::f32::consts::PI * 440.0 * seed * t).sin()
+                    + 0.5 * (2.0 * core::f32::consts::PI * 2_500.0 * t).cos()
+            })
+            .collect()
+    }
+
+    fn max_abs(v: &[f32]) -> f32 {
+        v.iter().fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn test_power_spectrogram() {
+        let client = test_client();
+        let signals = DeviceTensor::from_slice(&client, &signal(1.0, 2048), [1, 2048]);
+        let window = hann_window::<f32>(&client, 256);
+        let config = StftConfig {
+            n_fft: 256,
+            hop_length: 64,
+            ..Default::default()
+        };
+        let out = stft(&signals, &window, &config);
+        let power = power_spectrogram(&out);
+        assert_eq!(power.shape(), out.real.shape());
+
+        let expected: Vec<f32> = out
+            .real
+            .to_vec()
+            .iter()
+            .zip(out.imag.to_vec())
+            .map(|(r, i)| r * r + i * i)
+            .collect();
+        assert_close(&power.to_vec(), &expected, 1e-4 * max_abs(&expected));
+    }
+
+    #[test]
+    fn test_apply_filterbank_small() {
+        let client = test_client();
+        let w = DeviceTensor::<f32>::from_slice(&client, &[1., 0., 1., 0., 2., 0.], [2, 3]);
+        let spec = DeviceTensor::<f32>::from_slice(&client, &[1., 2., 3., 4., 5., 6.], [1, 3, 2]);
+        let out = apply_filterbank(&w, &spec);
+        assert_eq!(out.shape(), &[1, 2, 2]);
+        assert_eq!(out.to_vec(), vec![6., 8., 6., 8.]);
+    }
+
+    #[test]
+    #[should_panic(expected = "device::apply_filterbank")]
+    fn test_apply_filterbank_shape_mismatch_panics() {
+        let client = test_client();
+        let w = DeviceTensor::<f32>::from_slice(&client, &[0.0; 6], [2, 3]);
+        let spec = DeviceTensor::<f32>::from_slice(&client, &[0.0; 8], [1, 4, 2]);
+        apply_filterbank(&w, &spec);
+    }
+
+    #[test]
+    fn test_melspectrogram_matches_cpu_pipeline() {
+        let client = test_client();
+        let rows = [signal(1.0, 4096), signal(3.0, 4096)];
+        let signals = DeviceTensor::from_slice(&client, &rows.concat(), [2, 4096]);
+        let stft_config = StftConfig {
+            n_fft: 512,
+            hop_length: 128,
+            ..Default::default()
+        };
+        let mel_config = MelConfig {
+            sample_rate: 16_000.0,
+            n_mels: 40,
+            ..Default::default()
+        };
+
+        let mel = melspectrogram(&signals, &stft_config, &mel_config);
+        assert_eq!(mel.shape(), &[2, 40, 33]);
+        let mel = mel.to_vec();
+
+        let window = hann_window::<f32>(&client, 512).to_vec();
+        let fb = mel_filterbank::<f32>(&client, 512, &mel_config).to_vec();
+        let (n_mels, n_freqs, n_frames) = (40, 257, 33);
+        for (b, row) in rows.iter().enumerate() {
+            let (re, im, _) = reference_stft(row, &window, 512, 128, true, true);
+            let power: Vec<f32> = re.iter().zip(&im).map(|(r, i)| r * r + i * i).collect();
+            let mut expected = vec![0.0f32; n_mels * n_frames];
+            for m in 0..n_mels {
+                for t in 0..n_frames {
+                    expected[m * n_frames + t] = (0..n_freqs)
+                        .map(|f| fb[m * n_freqs + f] * power[f * n_frames + t])
+                        .sum();
+                }
+            }
+            let actual = &mel[b * n_mels * n_frames..(b + 1) * n_mels * n_frames];
+            assert_close(actual, &expected, 1e-3 * max_abs(&expected));
+        }
+    }
+}
