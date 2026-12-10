@@ -1,6 +1,7 @@
 //! # Hann Window package
 //!
 
+use crate::util::cube_count_and_dim_1d;
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -17,13 +18,19 @@ fn hann_window_kernel<F: Float>(output: &mut [F]) {
 }
 
 pub fn hann_window<F: Float + CubeElement>(client: &Client, window_size: usize) -> Vec<F> {
+    if window_size == 0 {
+        return Vec::new();
+    }
+
     let output_handle = client.empty(window_size * core::mem::size_of::<F>());
+
+    let (count, dim) = cube_count_and_dim_1d(window_size);
 
     unsafe {
         hann_window_kernel::launch_unchecked::<F>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(window_size as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(output_handle.clone(), window_size),
         )
     };
@@ -47,5 +54,18 @@ mod tests {
     fn test_hann_window_4() {
         let result = hann_window::<f32>(&test_client(), 4);
         assert_close(&result, &[0.0, 0.5, 1.0, 0.5], 1e-4);
+    }
+
+    #[test]
+    fn test_hann_window_large() {
+        let n = 4096;
+        let result = hann_window::<f32>(&test_client(), n);
+        assert_eq!(result.len(), n);
+        assert!((result[2048] - 1.0).abs() < 1e-5);
+        assert!((result[1024] - 0.5).abs() < 1e-5);
+        let expected: Vec<f32> = (0..n)
+            .map(|i| (std::f32::consts::PI * i as f32 / n as f32).sin().powi(2))
+            .collect();
+        assert_close(&result, &expected, 1e-5);
     }
 }

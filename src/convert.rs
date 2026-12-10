@@ -2,6 +2,8 @@ use std::{default, f32};
 
 use cubecl::prelude::*;
 
+use crate::util::cube_count_and_dim_1d;
+
 #[derive_cube_comptime]
 #[derive(Default)]
 pub enum MelFormula {
@@ -25,6 +27,9 @@ fn hz_to_mel_kernel<F: Float>(
     output: &mut [F],
     #[comptime] formula: MelFormula,
 ) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
     match formula {
         MelFormula::Slaney => {
             let min_log_hz = F::new(MIN_LOG_HZ); // beginning of log region (Hz)
@@ -51,13 +56,18 @@ pub fn hz_to_mel<F: Float + CubeElement>(
 ) -> Vec<F> {
 
     let input_handle = client.create_from_slice(F::as_bytes(input));
+    if input.is_empty() {
+        return Vec::new();
+    }
+
     let output_handle = client.empty(core::mem::size_of_val(input));
 
+    let (count, dim) = cube_count_and_dim_1d(input.len());
     unsafe {
         hz_to_mel_kernel::launch_unchecked::<F>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(input.len() as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(input_handle.clone(), input.len()),
             BufferArg::from_raw_parts(output_handle.clone(), input.len()),
             formula,
@@ -74,6 +84,9 @@ fn mel_to_hz_kernel<F: Float>(
     output: &mut [F],
     #[comptime] formula: MelFormula,
 ) {
+    if ABSOLUTE_POS >= output.len() {
+        terminate!();
+    }
     match formula {
         MelFormula::Slaney => {
             let min_log_mel = F::new(MIN_LOG_MEL); // same (Mels)
@@ -101,13 +114,18 @@ pub fn mel_to_hz<F: Float + CubeElement>(
 ) -> Vec<F> {
 
     let input_handle = client.create_from_slice(F::as_bytes(input));
+    if input.is_empty() {
+        return Vec::new();
+    }
+
     let output_handle = client.empty(core::mem::size_of_val(input));
 
+    let (count, dim) = cube_count_and_dim_1d(input.len());
     unsafe {
         mel_to_hz_kernel::launch_unchecked::<F>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(input.len() as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(input_handle.clone(), input.len()),
             BufferArg::from_raw_parts(output_handle.clone(), input.len()),
             formula,
@@ -237,5 +255,20 @@ mod tests {
         freqs.iter().zip(freqs_hat.iter()).for_each(|(a, b)| {
             assert!((a - b).abs() < 1e-2, "a: {}, b: {}", a, b);
         });
+    }
+
+    #[test]
+    fn test_hz_to_mel_large() {
+        let freqs: Vec<f32> = (0..2000).map(|i| i as f32).collect();
+        let result = hz_to_mel::<f32>(&test_client(), &freqs, MelFormula::Slaney);
+        assert_eq!(result.len(), 2000);
+        let expected: Vec<f32> = (0..1000).map(|i| i as f32 / (200.0 / 3.0)).collect();
+        assert_close(&result[..1000], &expected, 1e-4);
+    }
+
+    #[test]
+    fn test_hz_to_mel_empty() {
+        let result = hz_to_mel::<f32>(&test_client(), &[], MelFormula::Slaney);
+        assert!(result.is_empty());
     }
 }

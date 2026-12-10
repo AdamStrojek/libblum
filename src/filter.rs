@@ -3,7 +3,7 @@ use cubecl::{num_traits::ToPrimitive, prelude::*};
 use crate::{
     convert::{MelFormula, mel_frequencies},
     ops::{diff, diff_kernel, subtract_outer, subtract_outer_kernel},
-    util::cube_2d_count_and_dims,
+    util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
 };
 
 #[cube(launch_unchecked)]
@@ -23,11 +23,13 @@ pub fn fft_frequencies<F: Float + CubeElement>(
     let len = (1 + n_fft / 2) as usize;
     let output_handle = client.empty(len * core::mem::size_of::<F>());
 
+    let (count, dim) = cube_count_and_dim_1d(len);
+
     unsafe {
         fft_frequencies_kernel::launch_unchecked::<F>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(len as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(output_handle.clone(), len),
             sample_rate.to_f32().expect("sample_rate must fit in f32"),
             n_fft as usize,
@@ -83,11 +85,12 @@ pub fn mel<F: Float + CubeElement>(
     // # Center freqs of each FFT bin
     let fftfreqs_len = (1 + n_fft / 2) as usize;
     let fftfreqs = client.empty(fftfreqs_len * core::mem::size_of::<F>());
+    let (count, dim) = cube_count_and_dim_1d(fftfreqs_len);
     unsafe {
         fft_frequencies_kernel::launch_unchecked::<F>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(fftfreqs_len as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(fftfreqs.clone(), fftfreqs_len),
             sample_rate.to_f32().expect("sample_rate must fit in f32"),
             n_fft as usize,
@@ -100,7 +103,7 @@ pub fn mel<F: Float + CubeElement>(
     // TODO: Rewrite it to use handle, so we will not unpack from GPU memory
     let mel_f = client.create_from_slice(F::as_bytes(&mel_f));
 
-    let (count, dim) = cube_2d_count_and_dims(client, 16u32, n_mels, fftfreqs_len as u32);
+    let (count, dim) = cube_2d_count_and_dims(n_mels, fftfreqs_len as u32);
 
     let weights_shape = vec![n_mels as usize, fftfreqs_len];
     let weights_len = n_mels as usize * fftfreqs_len;
@@ -185,5 +188,13 @@ mod tests {
             println!("{line:?}");
         }
         println!("Shape: {shape:?}");
+    }
+
+    #[test]
+    fn test_fft_frequencies_large() {
+        let result = fft_frequencies::<f32>(&test_client(), 16_000.0, 4096);
+        assert_eq!(result.len(), 2049);
+        assert_eq!(result[2048], 8000.0);
+        assert!((result[1] - 3.90625).abs() < 1e-5);
     }
 }

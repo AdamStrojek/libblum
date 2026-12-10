@@ -1,3 +1,4 @@
+use crate::util::cube_count_and_dim_1d;
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -31,17 +32,22 @@ fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F
 
 pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
     let n = input.len();
+    if n == 0 {
+        return (Box::default(), Box::default());
+    }
     let size = size_of_val(input);
 
     let input_handle = client.create_from_slice(f32::as_bytes(input));
     let real_handle = client.empty(size);
     let imag_handle = client.empty(size);
 
+    let (count, dim) = cube_count_and_dim_1d(n);
+
     unsafe {
         fft_kernel::launch_unchecked::<f32>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(n as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(input_handle.clone(), n),
             BufferArg::from_raw_parts(real_handle.clone(), n),
             BufferArg::from_raw_parts(imag_handle.clone(), n),

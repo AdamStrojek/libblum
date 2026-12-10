@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use crate::util::cube_2d_count_and_dims;
+use crate::util::{cube_2d_count_and_dims, cube_count_and_dim_1d};
 
 #[cube(launch_unchecked)]
 pub fn diff_kernel<N: Numeric>(
@@ -19,17 +19,23 @@ pub fn diff<N: Numeric + CubeElement>(
     input: &[N],
     // n: u32, TODO
 ) -> Vec<N> {
+    if input.len() < 2 {
+        return Vec::new();
+    }
+
     let output_len = input.len() - 1;
     let size = core::mem::size_of::<N>() * output_len;
 
     let input_handle = client.create_from_slice(N::as_bytes(input));
     let output_handle = client.empty(size);
 
+    let (count, dim) = cube_count_and_dim_1d(output_len);
+
     unsafe {
         diff_kernel::launch_unchecked::<N>(
             client,
-            CubeCount::Static(1, 1, 1),
-            CubeDim::new_1d(output_len as u32),
+            count,
+            dim,
             BufferArg::from_raw_parts(input_handle.clone(), input.len()),
             BufferArg::from_raw_parts(output_handle.clone(), output_len),
         )
@@ -67,7 +73,7 @@ pub fn subtract_outer<N: Numeric + CubeElement>(
     let b_handle = client.create_from_slice(N::as_bytes(b));
     let output_handle = client.empty(a.len() * b.len() * elem_size);
 
-    let (count, dim) = cube_2d_count_and_dims(client, 16u32, a.len() as u32, b.len() as u32);
+    let (count, dim) = cube_2d_count_and_dims(a.len() as u32, b.len() as u32);
 
     unsafe {
         subtract_outer_kernel::launch_unchecked::<N>(
@@ -141,5 +147,13 @@ mod tests {
         assert_eq!(result[0], 64.0);
         assert_eq!(result[32], 32.0);
         assert_eq!(result[33 * 33 - 1], 0.0);
+    }
+
+    #[test]
+    fn test_diff_large() {
+        let input: Vec<f32> = (0..3000).map(|i| (i * i) as f32).collect();
+        let result = diff::<f32>(&test_client(), &input);
+        let expected: Vec<f32> = (0..2999).map(|i| (2 * i + 1) as f32).collect();
+        assert_close(&result, &expected, 0.0);
     }
 }
