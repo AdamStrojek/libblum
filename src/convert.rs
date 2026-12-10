@@ -21,8 +21,8 @@ const LOG_STEP: f32 = 0.068751775;
 
 #[cube(launch_unchecked)]
 fn hz_to_mel_kernel<F: Float>(
-    input: Array<F>,
-    output: &mut Array<F>,
+    input: &[F],
+    output: &mut [F],
     #[comptime] formula: MelFormula,
 ) {
     match formula {
@@ -33,46 +33,45 @@ fn hz_to_mel_kernel<F: Float>(
                 (input[ABSOLUTE_POS] - F::new(F_MIN)) / F::new(F_SP)
             } else {
                 // log-scale part
-                F::new(MIN_LOG_MEL) + F::log(input[ABSOLUTE_POS] / min_log_hz) / F::new(LOG_STEP)
+                F::new(MIN_LOG_MEL) + F::ln(input[ABSOLUTE_POS] / min_log_hz) / F::new(LOG_STEP)
             };
         }
         MelFormula::HTK => {
             output[ABSOLUTE_POS] = F::new(2595.0)
-                * F::log(F::new(1.0) + input[ABSOLUTE_POS] / F::new(700.0))
+                * F::ln(F::new(1.0) + input[ABSOLUTE_POS] / F::new(700.0))
                 / F::new(f32::consts::LN_10);
         }
     };
 }
 
-pub fn hz_to_mel<R: Runtime, F: Float + CubeElement>(
-    device: &R::Device,
+pub fn hz_to_mel<F: Float + CubeElement>(
+    client: &Client,
     input: &[F],
     formula: MelFormula,
 ) -> Vec<F> {
-    let client = R::client(device);
 
-    let input_handle = client.create(F::as_bytes(input));
+    let input_handle = client.create_from_slice(F::as_bytes(input));
     let output_handle = client.empty(core::mem::size_of_val(input));
 
     unsafe {
-        hz_to_mel_kernel::launch_unchecked::<F, R>(
-            &client,
+        hz_to_mel_kernel::launch_unchecked::<F>(
+            client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(input.len() as u32),
-            ArrayArg::from_raw_parts::<F>(&input_handle, input.len(), 1),
-            ArrayArg::from_raw_parts::<F>(&output_handle, input.len(), 1),
+            BufferArg::from_raw_parts(input_handle.clone(), input.len()),
+            BufferArg::from_raw_parts(output_handle.clone(), input.len()),
             formula,
         );
     }
 
-    let raw_output = client.read_one(output_handle);
+    let raw_output = client.read_one_unchecked(output_handle);
     F::from_bytes(&raw_output).to_vec()
 }
 
 #[cube(launch_unchecked)]
 fn mel_to_hz_kernel<F: Float>(
-    input: Array<F>,
-    output: &mut Array<F>,
+    input: &[F],
+    output: &mut [F],
     #[comptime] formula: MelFormula,
 ) {
     match formula {
@@ -95,40 +94,39 @@ fn mel_to_hz_kernel<F: Float>(
     };
 }
 
-pub fn mel_to_hz<R: Runtime, F: Float + CubeElement>(
-    device: &R::Device,
+pub fn mel_to_hz<F: Float + CubeElement>(
+    client: &Client,
     input: &[F],
     formula: MelFormula,
 ) -> Vec<F> {
-    let client = R::client(device);
 
-    let input_handle = client.create(F::as_bytes(input));
+    let input_handle = client.create_from_slice(F::as_bytes(input));
     let output_handle = client.empty(core::mem::size_of_val(input));
 
     unsafe {
-        mel_to_hz_kernel::launch_unchecked::<F, R>(
-            &client,
+        mel_to_hz_kernel::launch_unchecked::<F>(
+            client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(input.len() as u32),
-            ArrayArg::from_raw_parts::<F>(&input_handle, input.len(), 1),
-            ArrayArg::from_raw_parts::<F>(&output_handle, input.len(), 1),
+            BufferArg::from_raw_parts(input_handle.clone(), input.len()),
+            BufferArg::from_raw_parts(output_handle.clone(), input.len()),
             formula,
         );
     }
 
-    let raw_output = client.read_one(output_handle);
+    let raw_output = client.read_one_unchecked(output_handle);
     F::from_bytes(&raw_output).to_vec()
 }
 
-pub fn mel_frequencies<R: Runtime, F: Float + CubeElement>(
-    device: &R::Device,
+pub fn mel_frequencies<F: Float + CubeElement>(
+    client: &Client,
     n_mels: u32,
     fmin: F,
     fmax: F, // = 11025.0
     formula: MelFormula,
 ) -> Vec<F> {
     // TODO Support formula parameter, now using only Stanley
-    let mut min_max_mel = hz_to_mel::<R, F>(device, &[fmin, fmax], formula);
+    let mut min_max_mel = hz_to_mel::<F>(client, &[fmin, fmax], formula);
     let [min_mel, max_mel] = min_max_mel[..] else {
         panic!()
     };
@@ -139,17 +137,18 @@ pub fn mel_frequencies<R: Runtime, F: Float + CubeElement>(
         .map(|i| min_mel + step * F::new(i as f32))
         .collect::<Vec<F>>();
 
-    mel_to_hz::<R, F>(device, &mels, formula)
+    mel_to_hz::<F>(client, &mels, formula)
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utils::{assert_close, test_client};
     use super::*;
 
     #[test]
     fn test_hz_to_mel_0() {
-        let result = hz_to_mel::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = hz_to_mel::<f32>(
+            &test_client(),
             &[0.0],
             MelFormula::Slaney,
         );
@@ -159,8 +158,8 @@ mod tests {
 
     #[test]
     fn test_hz_to_mel_100() {
-        let result = hz_to_mel::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = hz_to_mel::<f32>(
+            &test_client(),
             &[100.0],
             MelFormula::Slaney,
         );
@@ -170,8 +169,8 @@ mod tests {
 
     #[test]
     fn test_hz_to_mel_8000() {
-        let result = hz_to_mel::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = hz_to_mel::<f32>(
+            &test_client(),
             &[8_000.0],
             MelFormula::Slaney,
         );
@@ -181,8 +180,8 @@ mod tests {
 
     #[test]
     fn test_hz_to_mel_0_8000() {
-        let result = hz_to_mel::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = hz_to_mel::<f32>(
+            &test_client(),
             &[0.0, 8_000.0],
             MelFormula::Slaney,
         );
@@ -192,8 +191,8 @@ mod tests {
 
     #[test]
     fn test_mel_to_hz_0() {
-        let result = mel_to_hz::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = mel_to_hz::<f32>(
+            &test_client(),
             &[0.0],
             MelFormula::Slaney,
         );
@@ -202,8 +201,8 @@ mod tests {
 
     #[test]
     fn test_mel_to_hz_1_5() {
-        let result = mel_to_hz::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = mel_to_hz::<f32>(
+            &test_client(),
             &[1.5],
             MelFormula::Slaney,
         );
@@ -212,8 +211,8 @@ mod tests {
 
     #[test]
     fn test_mel_to_hz_45_245644() {
-        let result = mel_to_hz::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = mel_to_hz::<f32>(
+            &test_client(),
             &[45.245644],
             MelFormula::Slaney,
         );
@@ -229,11 +228,11 @@ mod tests {
     #[test]
     fn test_hz_mel_hz_chain() {
         let freqs: &[f32] = &[0.0, 100.0, 1000.0, 8000.0, 16000.0];
-        let device = Default::default();
+        let client = test_client();
 
-        let mels = hz_to_mel::<cubecl::wgpu::WgpuRuntime, _>(&device, freqs, MelFormula::Slaney);
+        let mels = hz_to_mel::<_>(&client, freqs, MelFormula::Slaney);
         let freqs_hat =
-            mel_to_hz::<cubecl::wgpu::WgpuRuntime, _>(&device, &mels, MelFormula::Slaney);
+            mel_to_hz::<_>(&client, &mels, MelFormula::Slaney);
 
         freqs.iter().zip(freqs_hat.iter()).for_each(|(a, b)| {
             assert!((a - b).abs() < 1e-2, "a: {}, b: {}", a, b);

@@ -1,11 +1,11 @@
-use cubecl::{prelude::*, std::tensor::TensorHandle};
+use cubecl::prelude::*;
 
 use crate::util::cube_2d_count_and_dims;
 
 #[cube(launch_unchecked)]
 pub fn diff_kernel<N: Numeric>(
-    a: Array<N>,
-    out: &mut Array<N>,
+    a: &[N],
+    out: &mut [N],
     // #[comptime] n: u32 TODO
 ) {
     if ABSOLUTE_POS < out.len() {
@@ -14,77 +14,77 @@ pub fn diff_kernel<N: Numeric>(
 }
 
 // out[i] = a[i+1] - a[i]
-pub fn diff<R: Runtime, N: Numeric + CubeElement>(
-    device: &R::Device,
+pub fn diff<N: Numeric + CubeElement>(
+    client: &Client,
     input: &[N],
     // n: u32, TODO
 ) -> Vec<N> {
-    let client = R::client(device);
     let output_len = input.len() - 1;
     let size = core::mem::size_of::<N>() * output_len;
 
-    let input_handle = client.create(N::as_bytes(input));
+    let input_handle = client.create_from_slice(N::as_bytes(input));
     let output_handle = client.empty(size);
 
     unsafe {
-        diff_kernel::launch_unchecked::<N, R>(
-            &client,
+        diff_kernel::launch_unchecked::<N>(
+            client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(output_len as u32),
-            ArrayArg::from_raw_parts::<N>(&input_handle, input.len(), 1),
-            ArrayArg::from_raw_parts::<N>(&output_handle, output_len, 1),
+            BufferArg::from_raw_parts(input_handle.clone(), input.len()),
+            BufferArg::from_raw_parts(output_handle.clone(), output_len),
         )
     };
 
-    let binding = client.read_one(output_handle);
+    let binding = client.read_one_unchecked(output_handle);
     N::from_bytes(&binding).to_vec()
 }
 
-const STRIDE_X: u32 = 0;
-const STRIDE_Y: u32 = 1;
+const STRIDE_X: usize = 0;
+const STRIDE_Y: usize = 1;
 
 #[cube(launch_unchecked)]
-pub fn subtract_outer_kernel<N: Numeric>(a: Array<N>, b: Array<N>, out: &mut Tensor<N>) {
-    if ABSOLUTE_POS_X < a.len() && ABSOLUTE_POS_Y < b.len() {
-        out[out.stride(STRIDE_X) * ABSOLUTE_POS_X + out.stride(STRIDE_Y) * ABSOLUTE_POS_Y] =
-            a[ABSOLUTE_POS_X] - b[ABSOLUTE_POS_Y]
+pub fn subtract_outer_kernel<N: Numeric>(a: &[N], b: &[N], out: &mut Tensor<N>) {
+    if (ABSOLUTE_POS_X as usize) < a.len() && (ABSOLUTE_POS_Y as usize) < b.len() {
+        let x = ABSOLUTE_POS_X as usize;
+        let y = ABSOLUTE_POS_Y as usize;
+        let idx = out.stride(STRIDE_X) * x + out.stride(STRIDE_Y) * y;
+        out[idx] = a[x] - b[y];
     }
 }
 
-pub fn subtract_outer<R: Runtime, N: Numeric + CubeElement>(
-    device: &R::Device,
+pub fn subtract_outer<N: Numeric + CubeElement>(
+    client: &Client,
     a: &[N],
     b: &[N],
 ) -> (Vec<N>, Vec<usize>) {
-    let client = R::client(device);
 
     let output_shape = vec![a.len(), b.len()];
 
     let line_size = 1;
     let elem_size = core::mem::size_of::<N>();
 
-    let a_handle = client.create(N::as_bytes(a));
-    let b_handle = client.create(N::as_bytes(b));
-    let output_handle = TensorHandle::<R, N>::empty(&client, output_shape.clone());
+    let a_handle = client.create_from_slice(N::as_bytes(a));
+    let b_handle = client.create_from_slice(N::as_bytes(b));
+    let output_handle = client.empty(a.len() * b.len() * elem_size);
 
-    let (count, dim) = cube_2d_count_and_dims::<R>(&client, 16u32, a.len() as u32, b.len() as u32);
+    let (count, dim) = cube_2d_count_and_dims(client, 16u32, a.len() as u32, b.len() as u32);
 
     unsafe {
-        subtract_outer_kernel::launch_unchecked::<N, R>(
-            &client,
+        subtract_outer_kernel::launch_unchecked::<N>(
+            client,
             count,
             dim,
-            ArrayArg::from_raw_parts::<N>(&a_handle, a.len(), line_size),
-            ArrayArg::from_raw_parts::<N>(&b_handle, b.len(), line_size),
-            output_handle.as_arg(line_size),
+            BufferArg::from_raw_parts(a_handle.clone(), a.len()),
+            BufferArg::from_raw_parts(b_handle.clone(), b.len()),
+            TensorArg::from_raw_parts(
+                output_handle.clone(),
+                vec![b.len(), 1].into(),
+                output_shape.clone().into(),
+            ),
         );
     }
 
-    let raw_result = client.read_one_tensor(output_handle.handle.copy_descriptor(
-        &output_handle.shape,
-        &output_handle.strides,
-        elem_size,
-    ));
+    let raw_result = client.read_one_unchecked(output_handle);
     let result = N::from_bytes(&raw_result).to_vec();
 
     (result, output_shape)
@@ -92,7 +92,7 @@ pub fn subtract_outer<R: Runtime, N: Numeric + CubeElement>(
 
 #[cfg(test)]
 mod tests {
-    use cubecl::wgpu::WgpuRuntime;
+    use crate::test_utils::{assert_close, test_client};
 
     use super::*;
 
@@ -101,9 +101,9 @@ mod tests {
         let input = [1.0, 2.0, 4.0, 7.0, 0.0];
         let expected = [1.0, 2.0, 3.0, -7.0];
 
-        let client = &Default::default();
+        let client = &test_client();
 
-        let result = diff::<WgpuRuntime, f32>(client, &input);
+        let result = diff::<f32>(client, &input);
         assert_eq!(&*result, expected.as_slice());
     }
 
@@ -112,9 +112,9 @@ mod tests {
         let x = [1.0, 2.0];
         let y = [3.0, 4.0, 5.0];
 
-        let client = &Default::default();
+        let client = &test_client();
 
-        let (result, shape) = subtract_outer::<WgpuRuntime, f32>(client, &x, &y);
+        let (result, shape) = subtract_outer::<f32>(client, &x, &y);
 
         let expected = [-2.0, -3.0, -4.0, -1.0, -2.0, -3.0];
 
@@ -133,9 +133,9 @@ mod tests {
             .collect::<Vec<f32>>();
         let y = (0..t).map(|x| x as f32).collect::<Vec<f32>>();
 
-        let client = &Default::default();
+        let client = &test_client();
 
-        let (result, shape) = subtract_outer::<WgpuRuntime, f32>(client, &x, &y);
+        let (result, shape) = subtract_outer::<f32>(client, &x, &y);
 
         assert_eq!(&shape, &[33, 33]);
         assert_eq!(result[0], 64.0);

@@ -4,7 +4,7 @@
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
-fn hann_window_kernel<F: Float>(output: &mut Array<F>) {
+fn hann_window_kernel<F: Float>(output: &mut [F]) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
@@ -16,56 +16,36 @@ fn hann_window_kernel<F: Float>(output: &mut Array<F>) {
     output[ABSOLUTE_POS] = F::powf(F::sin(F::cast_from(ABSOLUTE_POS) * x), F::new(2.));
 }
 
-pub fn hann_window<R: Runtime, F: Float + CubeElement>(
-    device: &R::Device,
-    window_size: usize,
-) -> Vec<F> {
-    let client = R::client(device);
-    let line_size = 1;
+pub fn hann_window<F: Float + CubeElement>(client: &Client, window_size: usize) -> Vec<F> {
     let output_handle = client.empty(window_size * core::mem::size_of::<F>());
 
     unsafe {
-        hann_window_kernel::launch_unchecked::<F, R>(
-            &client,
+        hann_window_kernel::launch_unchecked::<F>(
+            client,
             CubeCount::Static(1, 1, 1),
-            CubeDim::new(window_size as u32, 1, 1),
-            ArrayArg::from_raw_parts::<F>(&output_handle, window_size, line_size),
+            CubeDim::new_1d(window_size as u32),
+            BufferArg::from_raw_parts(output_handle.clone(), window_size),
         )
     };
 
-    let bytes = client.read_one(output_handle);
+    let bytes = client.read_one_unchecked(output_handle);
     F::from_bytes(&bytes).to_vec()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::{assert_close, test_client};
 
     #[test]
     fn test_hann_window_3() {
-        let result = hann_window::<cubecl::wgpu::WgpuRuntime, f32>(&Default::default(), 3);
-        let expected = [0.0f32, 0.75f32, 0.75f32];
-        assert_eq!(result.len(), expected.len());
-        for (x, y) in result.iter().zip(&expected) {
-            assert!(
-                (x - y).abs() < 0.0001f32,
-                "{x} is not close enough to {y} in {result:?}"
-            );
-        }
-        println!("Result: {result:?}");
+        let result = hann_window::<f32>(&test_client(), 3);
+        assert_close(&result, &[0.0, 0.75, 0.75], 1e-4);
     }
 
     #[test]
     fn test_hann_window_4() {
-        let result = hann_window::<cubecl::wgpu::WgpuRuntime, f32>(&Default::default(), 4);
-        let expected = [0.0f32, 0.5f32, 1.0f32, 0.5f32];
-        assert_eq!(result.len(), expected.len());
-        for (x, y) in result.iter().zip(&expected) {
-            assert!(
-                (x - y).abs() < 0.0001f32,
-                "{x} is not close enough to {y} in {result:?}"
-            );
-        }
-        println!("Result: {result:?}");
+        let result = hann_window::<f32>(&test_client(), 4);
+        assert_close(&result, &[0.0, 0.5, 1.0, 0.5], 1e-4);
     }
 }

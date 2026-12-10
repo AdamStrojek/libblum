@@ -1,8 +1,8 @@
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
-fn fft_kernel<F: Float>(input: &Array<F>, output_real: &mut Array<F>, output_imag: &mut Array<F>) {
-    if ABSOLUTE_POS_X >= input.len() {
+fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F]) {
+    if (ABSOLUTE_POS_X as usize) >= input.len() {
         terminate!();
     }
 
@@ -13,7 +13,7 @@ fn fft_kernel<F: Float>(input: &Array<F>, output_real: &mut Array<F>, output_ima
     let n_fft = F::cast_from(input.len());
     let angle_increment = F::new(-2.0 * std::f32::consts::PI) / n_fft;
 
-    let n = ABSOLUTE_POS_X;
+    let n = (ABSOLUTE_POS_X as usize);
 
     // #[unroll(true)]
     for k in 0..input.len() {
@@ -25,33 +25,32 @@ fn fft_kernel<F: Float>(input: &Array<F>, output_real: &mut Array<F>, output_ima
     }
 
     // Store the real and imaginary parts in an interleaved manner
-    output_real[ABSOLUTE_POS_X] = F::cast_from(real); // Real part
-    output_imag[ABSOLUTE_POS_X] = F::cast_from(imag); // Imaginary part
+    output_real[(ABSOLUTE_POS_X as usize)] = F::cast_from(real); // Real part
+    output_imag[(ABSOLUTE_POS_X as usize)] = F::cast_from(imag); // Imaginary part
 }
 
-pub fn fft<R: Runtime>(device: &R::Device, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
-    let client = R::client(device);
+pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
     let n = input.len();
     let size = size_of_val(input);
 
-    let input_handle = client.create(f32::as_bytes(input));
+    let input_handle = client.create_from_slice(f32::as_bytes(input));
     let real_handle = client.empty(size);
     let imag_handle = client.empty(size);
 
     unsafe {
-        fft_kernel::launch_unchecked::<f32, R>(
-            &client,
+        fft_kernel::launch_unchecked::<f32>(
+            client,
             CubeCount::Static(1, 1, 1),
-            CubeDim::new(n as u32, 1, 1),
-            ArrayArg::from_raw_parts::<f32>(&input_handle, n, 1),
-            ArrayArg::from_raw_parts::<f32>(&real_handle, n, 1),
-            ArrayArg::from_raw_parts::<f32>(&imag_handle, n, 1),
+            CubeDim::new_1d(n as u32),
+            BufferArg::from_raw_parts(input_handle.clone(), n),
+            BufferArg::from_raw_parts(real_handle.clone(), n),
+            BufferArg::from_raw_parts(imag_handle.clone(), n),
         )
     };
 
-    let binding = client.read_one(real_handle);
+    let binding = client.read_one_unchecked(real_handle);
     let real = f32::from_bytes(&binding);
-    let binding = client.read_one(imag_handle);
+    let binding = client.read_one_unchecked(imag_handle);
     let imag = f32::from_bytes(&binding);
 
     (Box::from(real), Box::from(imag))
@@ -59,6 +58,7 @@ pub fn fft<R: Runtime>(device: &R::Device, input: &[f32]) -> (Box<[f32]>, Box<[f
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utils::{assert_close, test_client};
     use crate::window::hann_window;
 
     use super::*;
@@ -70,17 +70,17 @@ mod tests {
         // tensor([0, 1, 2, 3])
         // >>> torch.fft.fft(t)
         // tensor([ 6.+0.j, -2.+2.j, -2.+0.j, -2.-2.j])
-        let device = Default::default();
+        let client = test_client();
 
         let input: Vec<f32> = (0..40).map(|x| x as f32).collect();
-        let window: Vec<f32> = hann_window::<cubecl::wgpu::WgpuRuntime, f32>(&device, 40);
+        let window: Vec<f32> = hann_window::<f32>(&client, 40);
         let input = input
             .iter()
             .zip(window.iter())
             .map(|(x, y)| x * y)
             .collect::<Vec<f32>>();
 
-        let (real, imag) = fft::<cubecl::wgpu::WgpuRuntime>(&device, &input);
+        let (real, imag) = fft(&client, &input);
         println!("Real: {real:?}");
         // println!("Imag: {imag:?}");
     }

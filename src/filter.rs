@@ -1,4 +1,4 @@
-use cubecl::{prelude::*, std::tensor::TensorHandle};
+use cubecl::{num_traits::ToPrimitive, prelude::*};
 
 use crate::{
     convert::{MelFormula, mel_frequencies},
@@ -7,44 +7,42 @@ use crate::{
 };
 
 #[cube(launch_unchecked)]
-fn fft_frequencies_kernel<F: Float>(output: &mut Array<F>, sample_rate: F, #[comptime] n_fft: u32) {
+fn fft_frequencies_kernel<F: Float>(output: &mut [F], sample_rate: f32, #[comptime] n_fft: usize) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
 
-    output[ABSOLUTE_POS] = F::cast_from(ABSOLUTE_POS) * sample_rate / F::cast_from(n_fft);
+    output[ABSOLUTE_POS] = F::cast_from(ABSOLUTE_POS) * F::cast_from(sample_rate) / F::cast_from(n_fft);
 }
 
-pub fn fft_frequencies<R: Runtime, F: Float + CubeElement>(
-    device: &R::Device,
+pub fn fft_frequencies<F: Float + CubeElement>(
+    client: &Client,
     sample_rate: F,
     n_fft: u32,
 ) -> Vec<F> {
-    let client = R::client(device);
-    let line_size = 1;
     let len = (1 + n_fft / 2) as usize;
     let output_handle = client.empty(len * core::mem::size_of::<F>());
 
     unsafe {
-        fft_frequencies_kernel::launch_unchecked::<F, R>(
-            &client,
+        fft_frequencies_kernel::launch_unchecked::<F>(
+            client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(len as u32),
-            ArrayArg::from_raw_parts::<F>(&output_handle, len, line_size),
-            ScalarArg::new(sample_rate),
-            n_fft,
+            BufferArg::from_raw_parts(output_handle.clone(), len),
+            sample_rate.to_f32().expect("sample_rate must fit in f32"),
+            n_fft as usize,
         )
     };
 
-    let output_raw = client.read_one(output_handle);
+    let output_raw = client.read_one_unchecked(output_handle);
     F::from_bytes(&output_raw).to_vec()
 }
 
 #[cube(launch_unchecked)]
 fn mel_kernel<F: Float>(
-    mel_f: Array<F>,
-    fftfreqs: Array<F>,
-    // fdiff: Array<F>,
+    mel_f: &[F],
+    fftfreqs: &[F],
+    // fdiff: &[F],
     output: &mut Tensor<F>,
 ) {
     // for i in range(n_mels):
@@ -54,22 +52,23 @@ fn mel_kernel<F: Float>(
 
     //     # .. then intersect them with each other and zero
     //     weights[i] = np.maximum(0, np.minimum(lower, upper))
-    if ABSOLUTE_POS_X < mel_f.len() && ABSOLUTE_POS_Y < fftfreqs.len() {
-        let ramps = mel_f[ABSOLUTE_POS_X] - fftfreqs[ABSOLUTE_POS_Y];
-        let ramps_plus2 = mel_f[ABSOLUTE_POS_X + 2] - fftfreqs[ABSOLUTE_POS_Y];
+    if (ABSOLUTE_POS_X as usize) < mel_f.len() && (ABSOLUTE_POS_Y as usize) < fftfreqs.len() {
+        let ramps = mel_f[(ABSOLUTE_POS_X as usize)] - fftfreqs[(ABSOLUTE_POS_Y as usize)];
+        let ramps_plus2 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - fftfreqs[(ABSOLUTE_POS_Y as usize)];
 
-        let fdiff = mel_f[ABSOLUTE_POS_X + 1] - mel_f[ABSOLUTE_POS_X];
-        let fdiff_plus1 = mel_f[ABSOLUTE_POS_X + 2] - mel_f[ABSOLUTE_POS_X + 1];
+        let fdiff = mel_f[(ABSOLUTE_POS_X as usize) + 1] - mel_f[(ABSOLUTE_POS_X as usize)];
+        let fdiff_plus1 = mel_f[(ABSOLUTE_POS_X as usize) + 2] - mel_f[(ABSOLUTE_POS_X as usize) + 1];
 
         let lower = -ramps / fdiff;
         let upper = ramps_plus2 / fdiff_plus1;
-        output[output.stride(0) * ABSOLUTE_POS_X + output.stride(1) * ABSOLUTE_POS_Y] =
-            F::max(F::new(0.0), F::min(lower, upper));
+        let idx = output.stride(0) * (ABSOLUTE_POS_X as usize)
+            + output.stride(1) * (ABSOLUTE_POS_Y as usize);
+        output[idx] = F::max(F::new(0.0), F::min(lower, upper));
     }
 }
 
-pub fn mel<R: Runtime, F: Float + CubeElement>(
-    device: &R::Device,
+pub fn mel<F: Float + CubeElement>(
+    client: &Client,
     sample_rate: F,
     n_fft: u32,
     n_mels: u32, // = 128,
@@ -80,48 +79,47 @@ pub fn mel<R: Runtime, F: Float + CubeElement>(
     // https://github.com/librosa/librosa/blob/main/librosa/filters.py#L128
     let fmax = fmax.unwrap_or_else(|| sample_rate / F::new(2.0));
 
-    let client = R::client(device);
-    let line_size = 1;
 
     // # Center freqs of each FFT bin
     let fftfreqs_len = (1 + n_fft / 2) as usize;
     let fftfreqs = client.empty(fftfreqs_len * core::mem::size_of::<F>());
     unsafe {
-        fft_frequencies_kernel::launch_unchecked::<F, R>(
-            &client,
+        fft_frequencies_kernel::launch_unchecked::<F>(
+            client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(fftfreqs_len as u32),
-            ArrayArg::from_raw_parts::<F>(&fftfreqs, fftfreqs_len, line_size),
-            ScalarArg::new(sample_rate),
-            n_fft,
+            BufferArg::from_raw_parts(fftfreqs.clone(), fftfreqs_len),
+            sample_rate.to_f32().expect("sample_rate must fit in f32"),
+            n_fft as usize,
         )
     };
 
     // 'Center freqs' of mel bands - uniformly spaced between limits
     let mel_f_len = n_mels + 2;
-    let mel_f = mel_frequencies::<R, F>(device, mel_f_len, fmin, fmax, formula);
+    let mel_f = mel_frequencies::<F>(client, mel_f_len, fmin, fmax, formula);
     // TODO: Rewrite it to use handle, so we will not unpack from GPU memory
-    let mel_f = client.create(F::as_bytes(&mel_f));
+    let mel_f = client.create_from_slice(F::as_bytes(&mel_f));
 
-    let (count, dim) = cube_2d_count_and_dims::<R>(&client, 16u32, n_mels, fftfreqs_len as u32);
+    let (count, dim) = cube_2d_count_and_dims(client, 16u32, n_mels, fftfreqs_len as u32);
 
     let weights_shape = vec![n_mels as usize, fftfreqs_len];
-    let weights = TensorHandle::<R, F>::empty(&client, weights_shape.clone());
+    let weights_len = n_mels as usize * fftfreqs_len;
+    let weights = client.empty(weights_len * core::mem::size_of::<F>());
     unsafe {
-        mel_kernel::launch_unchecked::<F, R>(
-            &client,
+        mel_kernel::launch_unchecked::<F>(
+            client,
             count,
             dim,
-            ArrayArg::from_raw_parts::<F>(&mel_f, mel_f_len as usize, line_size),
-            ArrayArg::from_raw_parts::<F>(&fftfreqs, fftfreqs_len, line_size),
-            weights.as_arg(line_size),
+            BufferArg::from_raw_parts(mel_f.clone(), mel_f_len as usize),
+            BufferArg::from_raw_parts(fftfreqs.clone(), fftfreqs_len),
+            TensorArg::from_raw_parts(
+                weights.clone(),
+                vec![fftfreqs_len, 1].into(),
+                weights_shape.clone().into(),
+            ),
         );
     }
-    let raw_result = client.read_one_tensor(weights.handle.copy_descriptor(
-        &weights.shape,
-        &weights.strides,
-        core::mem::size_of::<F>(),
-    ));
+    let raw_result = client.read_one_unchecked(weights);
 
     // TODO: Add optional normalization
 
@@ -130,6 +128,7 @@ pub fn mel<R: Runtime, F: Float + CubeElement>(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utils::{assert_close, test_client};
     use super::*;
 
     #[test]
@@ -137,7 +136,7 @@ mod tests {
         let sr = 22000.0;
         let n_fft = 10;
         let result =
-            fft_frequencies::<cubecl::wgpu::WgpuRuntime, f32>(&Default::default(), sr, n_fft);
+            fft_frequencies::<f32>(&test_client(), sr, n_fft);
         let expected = [0.0, 2200.0, 4400.0, 6600.0, 8800.0, 11000.0];
         assert_eq!(result.len(), expected.len());
         assert_eq!(&result, &expected);
@@ -148,7 +147,7 @@ mod tests {
         let sr = 22000.0;
         let n_fft = 11;
         let result =
-            fft_frequencies::<cubecl::wgpu::WgpuRuntime, f32>(&Default::default(), sr, n_fft);
+            fft_frequencies::<f32>(&test_client(), sr, n_fft);
         let expected = [0.0, 2000.0, 4000.0, 6000.0, 8000.0, 10000.0];
         assert_eq!(result.len(), expected.len());
         assert_eq!(&result, &expected);
@@ -156,8 +155,8 @@ mod tests {
 
     // #[test]
     fn test_mel_small() {
-        let result = mel::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let result = mel::<f32>(
+            &test_client(),
             16_000.0,
             40,
             43,
@@ -171,8 +170,8 @@ mod tests {
 
     #[test]
     fn test_mel() {
-        let (weights, shape) = mel::<cubecl::wgpu::WgpuRuntime, f32>(
-            &Default::default(),
+        let (weights, shape) = mel::<f32>(
+            &test_client(),
             16_000.0,
             400,
             80,
