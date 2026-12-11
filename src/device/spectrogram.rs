@@ -104,23 +104,53 @@ pub fn apply_filterbank<F: Float + CubeElement>(
     output
 }
 
+/// A mel spectrogram with its Hann window and filterbank prepared once, for repeated use on
+/// one device.
+#[derive(Clone, Debug)]
+pub struct MelSpectrogram<F> {
+    stft_config: StftConfig,
+    window: DeviceTensor<F>,
+    filterbank: DeviceTensor<F>,
+}
+
+impl<F: Float + CubeElement> MelSpectrogram<F> {
+    pub fn new(client: &Client, stft_config: &StftConfig, mel_config: &MelConfig) -> Self {
+        assert!(
+            stft_config.onesided,
+            "device::melspectrogram: onesided must be true (the mel filterbank covers 1 + n_fft / 2 bins)"
+        );
+        Self {
+            stft_config: stft_config.clone(),
+            window: hann_window::<F>(client, stft_config.n_fft),
+            filterbank: mel_filterbank::<F>(client, stft_config.n_fft, mel_config),
+        }
+    }
+
+    /// `[batch, samples]` → `[batch, n_mels, n_frames]`. `signals` must be on the same device.
+    pub fn compute(&self, signals: &DeviceTensor<F>) -> DeviceTensor<F> {
+        let spec = stft(signals, &self.window, &self.stft_config);
+        apply_filterbank(&self.filterbank, &power_spectrogram(&spec))
+    }
+
+    pub fn window(&self) -> &DeviceTensor<F> {
+        &self.window
+    }
+
+    pub fn filterbank(&self) -> &DeviceTensor<F> {
+        &self.filterbank
+    }
+}
+
 /// Mel spectrogram of a batch of signals (like `librosa.feature.melspectrogram` with a Hann
 /// window and power 2). `signals` is `[batch, samples]`; returns `[batch, n_mels, n_frames]`.
+///
+/// Builds the window and filterbank on every call; use [`MelSpectrogram`] to reuse them.
 pub fn melspectrogram<F: Float + CubeElement>(
     signals: &DeviceTensor<F>,
     stft_config: &StftConfig,
     mel_config: &MelConfig,
 ) -> DeviceTensor<F> {
-    assert!(
-        stft_config.onesided,
-        "device::melspectrogram: onesided must be true (the mel filterbank covers 1 + n_fft / 2 bins)"
-    );
-    let client = signals.client();
-    let window = hann_window::<F>(client, stft_config.n_fft);
-    let spec = stft(signals, &window, stft_config);
-    let power = power_spectrogram(&spec);
-    let filterbank = mel_filterbank::<F>(client, stft_config.n_fft, mel_config);
-    apply_filterbank(&filterbank, &power)
+    MelSpectrogram::new(signals.client(), stft_config, mel_config).compute(signals)
 }
 
 #[cfg(test)]
@@ -239,5 +269,29 @@ mod tests {
             ..Default::default()
         };
         melspectrogram(&signals, &stft_config, &MelConfig::default());
+    }
+
+    #[test]
+    fn test_prepared_melspectrogram_matches_function() {
+        let client = test_client();
+        let stft_config = StftConfig {
+            n_fft: 512,
+            hop_length: 128,
+            ..Default::default()
+        };
+        let mel_config = MelConfig {
+            sample_rate: 16_000.0,
+            n_mels: 40,
+            ..Default::default()
+        };
+        let prepared = MelSpectrogram::<f32>::new(&client, &stft_config, &mel_config);
+        assert_eq!(prepared.window().shape(), &[512]);
+        assert_eq!(prepared.filterbank().shape(), &[40, 257]);
+
+        for seed in [1.0, 2.0] {
+            let signals = DeviceTensor::from_slice(&client, &signal(seed, 4096), [1, 4096]);
+            let expected = melspectrogram(&signals, &stft_config, &mel_config).to_vec();
+            assert_eq!(prepared.compute(&signals).to_vec(), expected);
+        }
     }
 }

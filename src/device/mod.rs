@@ -7,7 +7,7 @@ mod tensor;
 mod window;
 
 pub use mel::{mel_filterbank, mel_frequencies};
-pub use spectrogram::{apply_filterbank, melspectrogram, power_spectrogram};
+pub use spectrogram::{MelSpectrogram, apply_filterbank, melspectrogram, power_spectrogram};
 pub use stft::{StftOutput, stft};
 pub use tensor::DeviceTensor;
 pub use window::hann_window;
