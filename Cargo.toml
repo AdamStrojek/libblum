@@ -16,7 +16,7 @@ burn = [
 ]
 
 [dependencies]
-cubecl = { version = "0.11.4", features = ["wgpu"] }
+cubecl = { version = "0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
 burn-tensor = { version = "0.22.1", optional = true, default-features = false, features = [
     "std",
     "wgpu",
@@ -25,14 +25,18 @@ burn-tensor = { version = "0.22.1", optional = true, default-features = false, f
     "autodiff",
 ] }
 burn-backend = { version = "0.22.1", optional = true }
-burn-cubecl = { version = "0.22.1", optional = true, features = ["fusion"] }
+burn-cubecl = { version = "0.22.1", optional = true, default-features = false, features = ["std", "fusion", "autotune"] }
 burn-fusion = { version = "0.22.1", optional = true }
 burn-ir = { version = "0.22.1", optional = true }
 
 # On macOS, we add the `wgpu-msl` feature for Metal support.
 [target.'cfg(target_os = "macos")'.dependencies]
-cubecl = { version = "0.11.4", features = ["wgpu-msl"] }
+cubecl = { version = "0.11.4", default-features = false, features = ["wgpu-msl"] }
 
 [[example]]
 name = "burn_melspectrogram"
 required-features = ["burn"]
+
+# On the web, randomness (used inside CubeCL) comes from the browser's crypto API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
