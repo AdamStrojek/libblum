@@ -65,7 +65,6 @@ pub fn subtract_outer<N: Numeric + CubeElement>(
 ) -> (Vec<N>, Vec<usize>) {
     let output_shape = vec![a.len(), b.len()];
 
-    let _line_size = 1;
     let elem_size = core::mem::size_of::<N>();
 
     let a_handle = client.create_from_slice(N::as_bytes(a));

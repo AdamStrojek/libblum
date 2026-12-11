@@ -20,7 +20,8 @@ fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F
 
     // #[unroll(true)]
     for k in 0..input.len() {
-        let angle = angle_increment * F::cast_from(k * n);
+        // Exact integer phase keeps the angle small, so f32 stays accurate for large n.
+        let angle = angle_increment * F::cast_from((k * n) % input.len());
 
         // Combine the multiplication and addition
         real += input[k] * F::cos(angle);
@@ -76,5 +77,32 @@ mod tests {
         let (real, imag) = fft(&test_client(), &[0.0, 1.0, 2.0, 3.0]);
         assert_close(&real, &[6.0, -2.0, -2.0, -2.0], 1e-4);
         assert_close(&imag, &[0.0, 2.0, 0.0, -2.0], 1e-4);
+    }
+
+    #[test]
+    fn test_fft_large_matches_reference() {
+        // Large n: the angle must not be computed from the raw f32 product k * n.
+        let n = 8192;
+        let input: Vec<f32> = (0..n).map(|i| ((i * 7) % 13) as f32 - 6.0).collect();
+        let (real, imag) = fft(&test_client(), &input);
+
+        let mut ref_real = vec![0.0f32; n];
+        let mut ref_imag = vec![0.0f32; n];
+        for f in 0..n {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (k, &x) in input.iter().enumerate() {
+                let angle = -2.0 * std::f64::consts::PI * ((k * f) % n) as f64 / n as f64;
+                re += x as f64 * angle.cos();
+                im += x as f64 * angle.sin();
+            }
+            ref_real[f] = re as f32;
+            ref_imag[f] = im as f32;
+        }
+        let scale = ref_real
+            .iter()
+            .chain(&ref_imag)
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert_close(&real, &ref_real, 1e-5 * scale);
+        assert_close(&imag, &ref_imag, 1e-5 * scale);
     }
 }

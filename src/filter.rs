@@ -21,6 +21,7 @@ pub fn fft_frequencies<F: Float + CubeElement>(
     sample_rate: F,
     n_fft: u32,
 ) -> Vec<F> {
+    assert!(n_fft > 0, "fft_frequencies: n_fft must be > 0");
     let len = (1 + n_fft / 2) as usize;
     let output_handle = client.empty(len * core::mem::size_of::<F>());
 
@@ -137,5 +138,11 @@ mod tests {
         assert_eq!(result.len(), 2049);
         assert_eq!(result[2048], 8000.0);
         assert!((result[1] - 3.90625).abs() < 1e-5);
+    }
+
+    #[test]
+    #[should_panic(expected = "fft_frequencies: n_fft must be > 0")]
+    fn test_fft_frequencies_zero_n_fft_panics() {
+        fft_frequencies::<f32>(&test_client(), 16_000.0, 0);
     }
 }

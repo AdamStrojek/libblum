@@ -76,10 +76,10 @@ pub fn hz_to_mel<F: Float + CubeElement>(
     input: &[F],
     formula: MelFormula,
 ) -> Vec<F> {
-    let input_handle = client.create_from_slice(F::as_bytes(input));
     if input.is_empty() {
         return Vec::new();
     }
+    let input_handle = client.create_from_slice(F::as_bytes(input));
 
     let output_handle = client.empty(core::mem::size_of_val(input));
 
@@ -112,10 +112,10 @@ pub fn mel_to_hz<F: Float + CubeElement>(
     input: &[F],
     formula: MelFormula,
 ) -> Vec<F> {
-    let input_handle = client.create_from_slice(F::as_bytes(input));
     if input.is_empty() {
         return Vec::new();
     }
+    let input_handle = client.create_from_slice(F::as_bytes(input));
 
     let output_handle = client.empty(core::mem::size_of_val(input));
 
