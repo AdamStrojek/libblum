@@ -1,0 +1,31 @@
+# License policy: permissive licenses only, nothing that requires opening the source of
+# programs built with libblum. Checked in CI with `cargo deny check licenses`.
+
+[graph]
+all-features = true
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+
+# MPL-2.0 is file-level copyleft: only changes to these crates' own files must be shared;
+# code that merely depends on them stays closed. Both are required by CubeCL and burn.
+exceptions = [
+    { crate = "buildid", allow = ["MPL-2.0"] },    # cubecl-runtime (mandatory dependency)
+    { crate = "colored", allow = ["MPL-2.0"] },    # burn-tensor, `burn` feature only
+]

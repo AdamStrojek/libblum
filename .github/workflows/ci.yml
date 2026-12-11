@@ -18,6 +18,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
 
@@ -39,3 +40,17 @@ jobs:
 
       - name: Test (burn)
         run: cargo test --features burn
+
+      - name: Build for wasm32 (WebGPU)
+        run: |
+          cargo build --lib --target wasm32-unknown-unknown
+          cargo build --lib --target wasm32-unknown-unknown --features burn
+          cargo build --manifest-path examples/web/Cargo.toml --target wasm32-unknown-unknown
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses

@@ -1,0 +1,16 @@
+[package]
+name = "libblum-web-smoke"
+description = "Runs libblum on WebGPU in a browser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libblum = { path = "../..", features = ["burn"] }
+burn-tensor = { version = "0.22.1", default-features = false, features = ["std", "wgpu", "fusion"] }
+cubecl = { version = "0.11.4", default-features = false, features = ["std", "stdlib", "wgpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"

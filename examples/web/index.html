@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>libblum WebGPU smoke test</title>
+<pre id="out">running…</pre>
+<script type="module">
+  import init, { run } from "./pkg/libblum_web_smoke.js";
+  const out = document.getElementById("out");
+  try {
+    await init();
+    out.textContent = await run();
+  } catch (e) {
+    out.textContent = "FAIL " + e;
+  }
+  out.dataset.done = "1";
+</script>

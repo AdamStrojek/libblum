@@ -169,6 +169,27 @@ supported; the input may be non-contiguous. Tensors on an autodiff device are ac
 output stays on that device, but feature extraction is not differentiable (no gradient flows
 back to the signal).
 
+## Web (WebGPU)
+
+libblum builds for `wasm32-unknown-unknown` and runs on WebGPU in the browser. Two things differ
+from native:
+
+- initialize the device asynchronously before creating the client:
+  `cubecl::wgpu::init_setup_async::<cubecl::wgpu::WebGpu>(&device, Default::default()).await`;
+- read results with `DeviceTensor::to_vec_async().await` (or burn's `into_data_async`), because
+  the browser cannot block on the GPU. The host functions (`stft`, `mel`, ...) block, so use the
+  device or burn layer on the web.
+
+[`examples/web`](examples/web) is a smoke test that runs the STFT, the mel spectrogram and the
+burn path in the browser:
+
+```sh
+cd examples/web
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/libblum_web_smoke.wasm
+# serve this directory over HTTP and open index.html in a browser with WebGPU
+```
+
 ## Conventions
 
 - **Layout.** Outputs are row-major. `stft` returns `[n_freqs, n_frames]` as two separate
@@ -200,3 +221,8 @@ Expected values in the tests come from PyTorch and librosa.
 ## License
 
 [MIT](LICENSE) © Adam Strojek
+
+Dependencies are limited to permissive licenses (`deny.toml`, checked in CI with
+`cargo deny check licenses`). The only exceptions are two MPL-2.0 crates required by CubeCL and
+burn (`buildid`, `colored`); MPL-2.0 applies to those crates' own files and does not require
+opening the source of programs that use them.
