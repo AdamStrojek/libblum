@@ -109,9 +109,15 @@ mod test {
         assert_close(&real_result, &expected_real, 1e-3);
         assert_close(&imag_result, &expected_imag, 1e-3);
 
+        // Relative to the largest magnitude: f32 accumulation differs slightly between GPUs
+        // (e.g. 959.9998 vs 960.0 on Mesa lavapipe).
         let (ref_real, ref_imag, _) = reference_stft(&input, &window, 40, 16, true, true);
-        assert_close(&real_result, &ref_real, 1e-4);
-        assert_close(&imag_result, &ref_imag, 1e-4);
+        let scale = ref_real
+            .iter()
+            .chain(&ref_imag)
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert_close(&real_result, &ref_real, 1e-5 * scale);
+        assert_close(&imag_result, &ref_imag, 1e-5 * scale);
 
         assert_eq!(&shape, &[21, 6])
     }
