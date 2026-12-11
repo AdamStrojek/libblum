@@ -25,12 +25,14 @@ fn pad_reflect_kernel<F: Float>(input: &[F], output: &mut [F], samples: u32, pad
     let row = ABSOLUTE_POS / padded;
     let j = ABSOLUTE_POS % padded;
 
-    let mut src = j - pad;
-    if j < pad {
-        src = pad - j;
-    } else if j >= pad + samples {
-        src = 2 * (samples - 1) - (j - pad);
-    }
+    // Mirror around the first and last sample, without repeating them.
+    let src = if j < pad {
+        pad - j
+    } else if j < pad + samples {
+        j - pad
+    } else {
+        2 * (samples - 1) - (j - pad)
+    };
     output[ABSOLUTE_POS] = input[row * samples + src];
 }
 

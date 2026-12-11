@@ -111,6 +111,10 @@ pub fn melspectrogram<F: Float + CubeElement>(
     stft_config: &StftConfig,
     mel_config: &MelConfig,
 ) -> DeviceTensor<F> {
+    assert!(
+        stft_config.onesided,
+        "device::melspectrogram: onesided must be true (the mel filterbank covers 1 + n_fft / 2 bins)"
+    );
     let client = signals.client();
     let window = hann_window::<F>(client, stft_config.n_fft);
     let spec = stft(signals, &window, stft_config);
@@ -221,5 +225,19 @@ mod tests {
             let actual = &mel[b * n_mels * n_frames..(b + 1) * n_mels * n_frames];
             assert_close(actual, &expected, 1e-3 * max_abs(&expected));
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "device::melspectrogram: onesided must be true")]
+    fn test_melspectrogram_rejects_two_sided() {
+        let client = test_client();
+        let signals = DeviceTensor::<f32>::from_slice(&client, &[0.0; 1024], [1, 1024]);
+        let stft_config = StftConfig {
+            n_fft: 256,
+            hop_length: 64,
+            onesided: false,
+            ..Default::default()
+        };
+        melspectrogram(&signals, &stft_config, &MelConfig::default());
     }
 }

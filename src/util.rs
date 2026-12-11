@@ -25,9 +25,39 @@ pub(crate) fn cube_count_and_dim_1d(len: usize) -> (CubeCount, CubeDim) {
 }
 
 /// Cube count and dimension covering an `x_len × y_len` grid with one unit per cell.
+///
+/// # Panics
+/// If either side needs more than 65535 cubes (about 1M elements), the dispatch limit.
 pub(crate) fn cube_2d_count_and_dims(x_len: u32, y_len: u32) -> (CubeCount, CubeDim) {
+    let (cubes_x, cubes_y) = (x_len.div_ceil(CUBE_DIM_2D), y_len.div_ceil(CUBE_DIM_2D));
+    assert!(
+        cubes_x <= MAX_CUBES_PER_DIM && cubes_y <= MAX_CUBES_PER_DIM,
+        "grid too large: {x_len} x {y_len} exceeds {} per dimension",
+        MAX_CUBES_PER_DIM * CUBE_DIM_2D
+    );
     (
-        CubeCount::Static(x_len.div_ceil(CUBE_DIM_2D), y_len.div_ceil(CUBE_DIM_2D), 1),
+        CubeCount::Static(cubes_x, cubes_y, 1),
         CubeDim::new_2d(CUBE_DIM_2D, CUBE_DIM_2D),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "grid too large")]
+    fn test_2d_grid_beyond_dispatch_limit_panics() {
+        // 65536 cubes of 16 rows exceed the per-dimension dispatch limit of 65535.
+        cube_2d_count_and_dims(16, 65_536 * 16);
+    }
+
+    #[test]
+    fn test_2d_grid_at_dispatch_limit() {
+        let (count, _) = cube_2d_count_and_dims(65_535 * 16, 65_535 * 16);
+        let CubeCount::Static(x, y, _) = count else {
+            panic!("expected a static count")
+        };
+        assert_eq!((x, y), (65_535, 65_535));
+    }
 }
