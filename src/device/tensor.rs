@@ -75,7 +75,23 @@ impl<F: Float + CubeElement> DeviceTensor<F> {
         }
     }
 
-    /// Reads the tensor back to the host.
+    /// Reads the tensor back to the host without blocking. Use this on the web (WebGPU), where
+    /// [`to_vec`](Self::to_vec) cannot wait for the GPU.
+    pub async fn to_vec_async(&self) -> Vec<F> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let bytes = self
+            .client
+            .read_async(vec![self.handle.clone()])
+            .await
+            .expect("DeviceTensor::to_vec_async: reading from the device failed")
+            .remove(0);
+        F::from_bytes(&bytes)[..self.len()].to_vec()
+    }
+
+    /// Reads the tensor back to the host, blocking until the GPU is done. Not available on the
+    /// web; use [`to_vec_async`](Self::to_vec_async) there.
     pub fn to_vec(&self) -> Vec<F> {
         if self.is_empty() {
             return Vec::new();
@@ -187,5 +203,17 @@ mod tests {
         let (client, handle, _) = full.into_parts();
         let view = DeviceTensor::<f32>::from_parts(client, handle, vec![2, 2]);
         assert_eq!(view.to_vec(), vec![1., 2., 3., 4.]);
+    }
+
+    #[test]
+    fn test_to_vec_async() {
+        let client = test_client();
+        let full = DeviceTensor::<f32>::from_slice(&client, &[1., 2., 3., 4., 5., 6.], [6]);
+        let (client, handle, _) = full.into_parts();
+        let view = DeviceTensor::<f32>::from_parts(client, handle, vec![2, 2]);
+        assert_eq!(
+            pollster::block_on(view.to_vec_async()),
+            vec![1., 2., 3., 4.]
+        );
     }
 }
