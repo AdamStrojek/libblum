@@ -352,10 +352,7 @@ mod tests {
                 (2.0 * core::f32::consts::PI * (100.0 + 2000.0 * t) * t).sin()
             })
             .collect();
-        let config = StftConfig {
-            pad_mode: PadMode::Reflect,
-            ..Default::default()
-        };
+        let config = StftConfig::default();
         let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
         let window = hann_window::<f32>(&client, config.n_fft);
 
@@ -367,8 +364,10 @@ mod tests {
         assert!(elapsed.as_secs() < 30, "first call took {elapsed:?}");
         assert_eq!(out.real.shape(), &[1, 1025, 44]);
 
+        // The default pads with zeros.
+        let padded = [vec![0.0; 1024], signal, vec![0.0; 1024]].concat();
         let (ref_real, ref_imag, _) =
-            reference_stft(&signal, &window.to_vec(), 2048, 512, true, true);
+            reference_stft(&padded, &window.to_vec(), 2048, 512, false, true);
         let scale = ref_real
             .iter()
             .chain(&ref_imag)

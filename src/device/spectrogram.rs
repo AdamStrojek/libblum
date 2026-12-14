@@ -28,15 +28,24 @@ fn spectrogram_kernel<F: Float>(
 
 /// Power spectrogram `re² + im²`, same shape as the STFT parts.
 pub fn power_spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>) -> DeviceTensor<F> {
-    spectrogram(stft, false)
+    spectrogram("device::power_spectrogram", stft, false)
 }
 
 /// Magnitude (amplitude) spectrogram `sqrt(re² + im²)`, same shape as the STFT parts.
 pub fn magnitude_spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>) -> DeviceTensor<F> {
-    spectrogram(stft, true)
+    spectrogram("device::magnitude_spectrogram", stft, true)
 }
 
-fn spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>, magnitude: bool) -> DeviceTensor<F> {
+fn spectrogram<F: Float + CubeElement>(
+    name: &str,
+    stft: &StftOutput<F>,
+    magnitude: bool,
+) -> DeviceTensor<F> {
+    assert_eq!(
+        stft.real.shape(),
+        stft.imag.shape(),
+        "{name}: real and imag must have the same shape"
+    );
     let output = DeviceTensor::<F>::empty(stft.real.client(), stft.real.shape());
     if output.is_empty() {
         return output;
@@ -387,5 +396,17 @@ mod tests {
             actual,
             melspectrogram(&signals, &hann, &mel_config).to_vec()
         );
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "device::magnitude_spectrogram: real and imag must have the same shape"
+    )]
+    fn test_magnitude_rejects_different_shapes() {
+        let client = test_client();
+        magnitude_spectrogram(&StftOutput {
+            real: DeviceTensor::<f32>::from_slice(&client, &[1.0; 4], [1, 1, 4]),
+            imag: DeviceTensor::<f32>::from_slice(&client, &[1.0; 2], [1, 1, 2]),
+        });
     }
 }

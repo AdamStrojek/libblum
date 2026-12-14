@@ -6,13 +6,26 @@ use crate::{
     util::cube_count_and_dim_1d,
 };
 
-/// `factor · (log10(max(x, amin)) − log_reference)`
+/// `10 · (log10(max(x, amin)) − log_reference)`, or `20 · (log10(max(|x|, amin)) − ...)` for
+/// amplitudes.
 #[cube(launch_unchecked)]
-fn db_kernel(input: &[f32], output: &mut [f32], factor: f32, amin: f32, log_reference: f32) {
+fn db_kernel(
+    input: &[f32],
+    output: &mut [f32],
+    amin: f32,
+    log_reference: f32,
+    #[comptime] amplitude: bool,
+) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
-    let log10 = f32::ln(max(input[ABSOLUTE_POS], amin)) / core::f32::consts::LN_10;
+    let mut value = input[ABSOLUTE_POS];
+    let mut factor = 10.0_f32;
+    if comptime!(amplitude) {
+        value = value.abs();
+        factor = 20.0_f32;
+    }
+    let log10 = f32::ln(max(value, amin)) / core::f32::consts::LN_10;
     output[ABSOLUTE_POS] = factor * (log10 - log_reference);
 }
 
@@ -77,20 +90,20 @@ fn row_max(input: &DeviceTensor<f32>, rows: usize) -> DeviceTensor<f32> {
 /// so a batch gives the same result as separate calls. NaN is not detected; it usually comes out
 /// as the lowest level.
 pub fn power_to_db(power: &DeviceTensor<f32>, config: &DbConfig) -> DeviceTensor<f32> {
-    to_db("device::power_to_db", power, 10.0, config)
+    to_db("device::power_to_db", power, false, config)
 }
 
-/// Converts an amplitude spectrogram `[batch, bins, frames]` to decibels, `20 · log10(amplitude)`
+/// Converts an amplitude spectrogram `[batch, bins, frames]` to decibels, `20 · log10(abs(amplitude))`
 /// (like `librosa.amplitude_to_db`). Use it with [`DbConfig::amplitude`], whose `reference` and
 /// `amin` are amplitudes; otherwise it works like [`power_to_db`].
 pub fn amplitude_to_db(amplitude: &DeviceTensor<f32>, config: &DbConfig) -> DeviceTensor<f32> {
-    to_db("device::amplitude_to_db", amplitude, 20.0, config)
+    to_db("device::amplitude_to_db", amplitude, true, config)
 }
 
 fn to_db(
     name: &str,
     input: &DeviceTensor<f32>,
-    factor: f32,
+    amplitude: bool,
     config: &DbConfig,
 ) -> DeviceTensor<f32> {
     let DbConfig {
@@ -136,9 +149,9 @@ fn to_db(
             dim,
             input.buffer_arg(),
             db.buffer_arg(),
-            factor,
             amin,
             log_reference,
+            amplitude,
         );
     }
 
@@ -349,5 +362,13 @@ mod tests {
     fn test_rejects_2d() {
         let power = DeviceTensor::from_slice(&test_client(), &[1.0; 6], [2, 3]);
         power_to_db(&power, &DbConfig::default());
+    }
+
+    #[test]
+    fn test_amplitude_to_db_uses_absolute_value() {
+        // librosa.amplitude_to_db([1, 0.1, -2])
+        let amplitude = DeviceTensor::from_slice(&test_client(), &[1.0, 0.1, -2.0], [1, 1, 3]);
+        let out = amplitude_to_db(&amplitude, &DbConfig::amplitude());
+        assert_close(&out.to_vec(), &[0.0, -20.0, 6.0206], 1e-4);
     }
 }

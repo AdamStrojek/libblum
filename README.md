@@ -170,7 +170,8 @@ fn main() {
 }
 ```
 
-`stft`, `melspectrogram` and `fix_length` are also available as plain functions.
+`libblum::burn` also has `stft`, `melspectrogram`, `power_spectrogram`, `magnitude_spectrogram`,
+`amplitude_to_db`, `mfcc` and `fix_length` as plain functions.
 
 Run it with `cargo run --example burn_melspectrogram --features burn`. Only `f32` tensors are
 supported; the input may be non-contiguous. Tensors on an autodiff device are accepted and the
@@ -211,7 +212,7 @@ burn tensors, except where noted.
 | `power_to_db`, `amplitude_to_db` | `device::power_to_db`, `device::amplitude_to_db`, `DbConfig` | `ref` is a number or the peak |
 | `feature.mfcc(S=...)` | `device::mfcc`, `MfccConfig` | orthonormal DCT-II only; takes a log-mel spectrogram |
 | `util.fix_length` | `device::fix_length` | samples axis only, pads with zeros |
-| `abs(stft)`, `abs(stft) ** 2` | `device::magnitude_spectrogram`, `device::power_spectrogram` | |
+| `abs(stft)`, `abs(stft) ** 2` | `device::magnitude_spectrogram`, `device::power_spectrogram` | take an STFT; the burn versions take signals |
 
 With `PadMode::Reflect`, the last frame can differ from librosa 1.0.1, which reflects too few samples
 when that frame ends exactly at the end of the padded signal. libblum agrees with NumPy and

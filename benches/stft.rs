@@ -11,7 +11,7 @@ use std::{
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use cubecl::prelude::Client;
 use libblum::{
-    config::{DbConfig, MelConfig, StftConfig},
+    config::{DbConfig, MelConfig, PadMode, StftConfig},
     device::{DeviceTensor, MelSpectrogram, hann_window, power_to_db, stft},
 };
 use rustfft::{FftPlanner, num_complex::Complex};
@@ -60,6 +60,7 @@ impl Case {
         StftConfig {
             n_fft: self.n_fft,
             hop_length: self.hop_length,
+            pad_mode: PadMode::Reflect, // like the CPU version below
             ..Default::default()
         }
     }

@@ -6,7 +6,7 @@ mod bridge;
 use burn_tensor::{DType, Device, Tensor};
 
 pub use crate::config::{
-    DbConfig, DbReference, MelConfig, MelNorm, MfccConfig, PadMode, StftConfig, Window,
+    DbConfig, DbReference, MelConfig, MelFormula, MelNorm, MfccConfig, PadMode, StftConfig, Window,
 };
 use crate::device;
 use bridge::{Context, from_device, into_device};
