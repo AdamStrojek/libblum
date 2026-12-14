@@ -1,6 +1,7 @@
 //! Device layer: every function keeps its data on the CubeCL device.
 
 mod db;
+mod fft;
 mod length;
 mod mel;
 mod spectrogram;

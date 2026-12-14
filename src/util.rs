@@ -14,13 +14,20 @@ const MAX_CUBES_PER_DIM: u32 = 65_535;
 /// Kernels must index with `ABSOLUTE_POS`, which is linear across the cube grid: when more than
 /// 65535 cubes are needed, the count spills into the y dimension.
 pub(crate) fn cube_count_and_dim_1d(len: usize) -> (CubeCount, CubeDim) {
-    let cubes = u32::try_from(len.div_ceil(CUBE_DIM_1D as usize))
-        .expect("input too large for a single kernel launch");
-    let cubes_x = cubes.min(MAX_CUBES_PER_DIM);
-    let cubes_y = cubes.div_ceil(MAX_CUBES_PER_DIM);
     (
-        CubeCount::Static(cubes_x, cubes_y, 1),
+        cube_count_spilled(len.div_ceil(CUBE_DIM_1D as usize)),
         CubeDim::new_1d(CUBE_DIM_1D),
+    )
+}
+
+/// At least `count` cubes, spilling into the y dimension above the dispatch limit. Kernels must
+/// index with the linear `CUBE_POS` or `ABSOLUTE_POS` and skip positions past the end.
+pub(crate) fn cube_count_spilled(count: usize) -> CubeCount {
+    let cubes = u32::try_from(count).expect("input too large for a single kernel launch");
+    CubeCount::Static(
+        cubes.min(MAX_CUBES_PER_DIM),
+        cubes.div_ceil(MAX_CUBES_PER_DIM),
+        1,
     )
 }
 

@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use super::{DeviceTensor, StftOutput, hann_window, mel_filterbank, stft};
+use super::{DeviceTensor, StftOutput, hann_window, mel_filterbank, stft::PreparedStft};
 use crate::{
     config::{MelConfig, StftConfig},
     util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
@@ -108,8 +108,7 @@ pub fn apply_filterbank<F: Float + CubeElement>(
 /// one device.
 #[derive(Clone, Debug)]
 pub struct MelSpectrogram<F> {
-    stft_config: StftConfig,
-    window: DeviceTensor<F>,
+    stft: PreparedStft<F>,
     filterbank: DeviceTensor<F>,
 }
 
@@ -120,20 +119,19 @@ impl<F: Float + CubeElement> MelSpectrogram<F> {
             "device::melspectrogram: onesided must be true (the mel filterbank covers 1 + n_fft / 2 bins)"
         );
         Self {
-            stft_config: stft_config.clone(),
-            window: hann_window::<F>(client, stft_config.n_fft),
+            stft: PreparedStft::new(&hann_window::<F>(client, stft_config.n_fft), stft_config),
             filterbank: mel_filterbank::<F>(client, stft_config.n_fft, mel_config),
         }
     }
 
     /// `[batch, samples]` → `[batch, n_mels, n_frames]`. `signals` must be on the same device.
     pub fn compute(&self, signals: &DeviceTensor<F>) -> DeviceTensor<F> {
-        let spec = stft(signals, &self.window, &self.stft_config);
+        let spec = self.stft.compute(signals);
         apply_filterbank(&self.filterbank, &power_spectrogram(&spec))
     }
 
     pub fn window(&self) -> &DeviceTensor<F> {
-        &self.window
+        self.stft.window()
     }
 
     pub fn filterbank(&self) -> &DeviceTensor<F> {

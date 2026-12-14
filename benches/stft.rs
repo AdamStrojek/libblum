@@ -2,7 +2,11 @@
 //!
 //! Every input is 30 seconds of audio. Run with `cargo bench --bench stft`.
 
-use std::{f32::consts::PI, hint::black_box};
+use std::{
+    f32::consts::PI,
+    hint::black_box,
+    time::{Duration, Instant},
+};
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use cubecl::prelude::Client;
@@ -65,8 +69,21 @@ impl Case {
     }
 }
 
-fn wait(client: &Client) {
-    pollster::block_on(client.sync()).expect("GPU work failed");
+/// Time of `iters` launches under continuous load. Waiting after every launch would let the GPU
+/// clock down in between and make the results jump by several times.
+fn time_gpu<O>(client: &Client, iters: u64, mut launch: impl FnMut() -> O) -> Duration {
+    const LAUNCHES_PER_WAIT: u64 = 128;
+    let wait = || pollster::block_on(client.sync()).expect("GPU work failed");
+
+    let start = Instant::now();
+    for i in 1..=iters {
+        black_box(launch());
+        if i % LAUNCHES_PER_WAIT == 0 {
+            wait();
+        }
+    }
+    wait();
+    start.elapsed()
 }
 
 fn gpu(c: &mut Criterion) {
@@ -79,11 +96,7 @@ fn gpu(c: &mut Criterion) {
         let window = hann_window::<f32>(&client, case.n_fft);
         let config = case.stft_config();
         group.bench_function(case.id(), |b| {
-            b.iter(|| {
-                let out = stft(&signals, &window, &config);
-                wait(&client);
-                out
-            })
+            b.iter_custom(|iters| time_gpu(&client, iters, || stft(&signals, &window, &config)))
         });
     }
     group.finish();
@@ -100,10 +113,8 @@ fn gpu(c: &mut Criterion) {
         let mel = MelSpectrogram::<f32>::new(&client, &case.stft_config(), &mel_config);
         let db = DbConfig::default();
         group.bench_function(case.id(), |b| {
-            b.iter(|| {
-                let out = power_to_db(&mel.compute(&signals), &db);
-                wait(&client);
-                out
+            b.iter_custom(|iters| {
+                time_gpu(&client, iters, || power_to_db(&mel.compute(&signals), &db))
             })
         });
     }
