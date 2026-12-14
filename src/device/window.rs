@@ -1,30 +1,39 @@
+use core::f64::consts::PI;
+
 use cubecl::prelude::*;
 
 use super::DeviceTensor;
-use crate::util::cube_count_and_dim_1d;
+use crate::config::Window;
 
-#[cube(launch_unchecked)]
-fn hann_window_kernel<F: Float>(output: &mut [F]) {
-    if ABSOLUTE_POS >= output.len() {
-        terminate!();
-    }
-
-    let x = F::new(core::f32::consts::PI) / F::cast_from(output.len());
-    output[ABSOLUTE_POS] = F::powf(F::sin(F::cast_from(ABSOLUTE_POS) * x), F::new(2.0_f32));
+/// Periodic window of length `n` (like `scipy.signal.get_window` with `fftbins=True`), shape
+/// `[n]`.
+///
+/// Computed on the CPU in f64 and uploaded, because the accuracy of `cos` differs between GPUs.
+pub fn window<F: Float + CubeElement>(
+    client: &Client,
+    window: Window,
+    n: usize,
+) -> DeviceTensor<F> {
+    let [a0, a1, a2] = match window {
+        Window::Hann => [0.5, 0.5, 0.0],
+        Window::Hamming => [0.54, 0.46, 0.0],
+        Window::Blackman => [0.42, 0.5, 0.08],
+    };
+    let samples: Vec<F> = (0..n)
+        .map(|i| {
+            if n == 1 {
+                return F::new(1.0);
+            }
+            let angle = 2.0 * PI * i as f64 / n as f64;
+            F::new((a0 - a1 * angle.cos() + a2 * (2.0 * angle).cos()) as f32)
+        })
+        .collect();
+    DeviceTensor::from_slice(client, &samples, [n])
 }
 
 /// Periodic Hann window of length `n` (like `torch.hann_window`), shape `[n]`.
 pub fn hann_window<F: Float + CubeElement>(client: &Client, n: usize) -> DeviceTensor<F> {
-    let output = DeviceTensor::<F>::empty(client, [n]);
-    if n == 0 {
-        return output;
-    }
-
-    let (count, dim) = cube_count_and_dim_1d(n);
-    unsafe {
-        hann_window_kernel::launch_unchecked::<F>(client, count, dim, output.buffer_arg());
-    }
-    output
+    window(client, Window::Hann, n)
 }
 
 #[cfg(test)]
@@ -42,5 +51,28 @@ mod tests {
             .map(|i| (std::f32::consts::PI * i as f32 / n as f32).sin().powi(2))
             .collect();
         assert_close(&device.to_vec(), &expected, 1e-6);
+    }
+
+    #[test]
+    fn test_windows_match_scipy() {
+        // scipy.signal.get_window(name, 8, fftbins=True)
+        let cases = [
+            (Window::Hann, [0.0, 0.1464466, 0.5, 0.8535534, 1.0]),
+            (Window::Hamming, [0.08, 0.2147309, 0.54, 0.8652691, 1.0]),
+            (Window::Blackman, [0.0, 0.0664466, 0.34, 0.7735534, 1.0]),
+        ];
+        for (kind, half) in cases {
+            let out = window::<f32>(&test_client(), kind, 8).to_vec();
+            let [a, b, c, d, e] = half;
+            assert_close(&out, &[a, b, c, d, e, d, c, b], 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_window_of_length_one_and_zero() {
+        for kind in [Window::Hann, Window::Hamming, Window::Blackman] {
+            assert_eq!(window::<f32>(&test_client(), kind, 1).to_vec(), vec![1.0]);
+            assert!(window::<f32>(&test_client(), kind, 0).is_empty());
+        }
     }
 }

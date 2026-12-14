@@ -202,8 +202,9 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
 
 - **Layout.** Outputs are row-major. `stft` returns `[n_freqs, n_frames]` as two separate
   buffers (real and imaginary), and `mel` returns `[n_mels, 1 + n_fft / 2]`.
-- **Window.** `hann_window` is periodic (`sin²(πn/N)`), which matches `torch.hann_window` and
-  `librosa`'s `fftbins=True`.
+- **Window.** `StftConfig::window` is `Window::Hann` (the default), `Hamming` or `Blackman`. All are
+  periodic, like `torch.hann_window` and `scipy.signal.get_window(..., fftbins=True)`. The device
+  `stft` takes the samples of any window, for example from `device::window`.
 - **Padding.** `stft(centered = true)` reflect-pads `n_fft / 2` samples on each side, like
   `torch.stft(center=True, pad_mode="reflect")`.
 - **Window length.** `StftConfig::win_length` sets a window shorter than `n_fft`; it is centred in

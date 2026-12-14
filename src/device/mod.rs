@@ -18,4 +18,4 @@ pub use spectrogram::{
 pub(crate) use stft::PreparedStft;
 pub use stft::{StftOutput, stft};
 pub use tensor::DeviceTensor;
-pub use window::hann_window;
+pub use window::{hann_window, window};

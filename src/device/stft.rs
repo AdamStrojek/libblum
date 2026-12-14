@@ -155,7 +155,7 @@ impl<F: Float + CubeElement> PreparedStft<F> {
             hop_length,
             center,
             onesided,
-            win_length: _,
+            ..
         } = self.config;
         let (batch, samples) = match *signals.shape() {
             [samples] => (1, samples),
@@ -361,10 +361,10 @@ mod tests {
         let window = hann_window::<f32>(&client, 40);
         let config = StftConfig {
             n_fft: 40,
-            win_length: None,
             hop_length: 16,
             center: false,
             onesided: true,
+            ..Default::default()
         };
 
         let out = stft(&signals, &window, &config);
@@ -412,10 +412,10 @@ mod tests {
             .collect();
         let config = StftConfig {
             n_fft,
-            win_length: None,
             hop_length: hop,
             center: true,
             onesided,
+            ..Default::default()
         };
 
         let out = stft(
@@ -497,10 +497,10 @@ mod tests {
         let window = vec![1.0f32; 16];
         let config = StftConfig {
             n_fft: 16,
-            win_length: None,
             hop_length: 1,
             center: false,
             onesided: true,
+            ..Default::default()
         };
         let out = stft(
             &DeviceTensor::from_slice(&client, &signal, [samples]),

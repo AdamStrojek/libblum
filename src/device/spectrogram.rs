@@ -1,6 +1,6 @@
 use cubecl::prelude::*;
 
-use super::{DeviceTensor, StftOutput, hann_window, mel_filterbank, stft::PreparedStft};
+use super::{DeviceTensor, StftOutput, mel_filterbank, stft::PreparedStft, window};
 use crate::{
     config::{MelConfig, StftConfig},
     util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
@@ -125,7 +125,7 @@ pub fn apply_filterbank<F: Float + CubeElement>(
     output
 }
 
-/// A mel spectrogram with its Hann window and filterbank prepared once, for repeated use on
+/// A mel spectrogram with its window and filterbank prepared once, for repeated use on
 /// one device.
 #[derive(Clone, Debug)]
 pub struct MelSpectrogram<F> {
@@ -141,7 +141,7 @@ impl<F: Float + CubeElement> MelSpectrogram<F> {
         );
         Self {
             stft: PreparedStft::new(
-                &hann_window::<F>(client, stft_config.window_len()),
+                &window::<F>(client, stft_config.window, stft_config.window_len()),
                 stft_config,
             ),
             filterbank: mel_filterbank::<F>(client, stft_config.n_fft, mel_config),
@@ -163,8 +163,8 @@ impl<F: Float + CubeElement> MelSpectrogram<F> {
     }
 }
 
-/// Mel spectrogram of a batch of signals (like `librosa.feature.melspectrogram` with a Hann
-/// window and power 2). `signals` is `[batch, samples]`; returns `[batch, n_mels, n_frames]`.
+/// Mel spectrogram of a batch of signals (like `librosa.feature.melspectrogram` with
+/// power 2). `signals` is `[batch, samples]`; returns `[batch, n_mels, n_frames]`.
 ///
 /// Builds the window and filterbank on every call; use [`MelSpectrogram`] to reuse them.
 pub fn melspectrogram<F: Float + CubeElement>(
@@ -178,6 +178,7 @@ pub fn melspectrogram<F: Float + CubeElement>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Window;
     use crate::{
         device::{hann_window, mel_filterbank, stft},
         test_utils::{assert_close, reference_stft, test_client},
@@ -353,5 +354,37 @@ mod tests {
         let magnitude = magnitude_spectrogram(&out);
         assert_eq!(magnitude.shape(), &[1, 1, 3]);
         assert_close(&magnitude.to_vec(), &[5.0, 0.0, 13.0], 1e-5);
+    }
+
+    #[test]
+    fn test_mel_uses_configured_window() {
+        let client = test_client();
+        let hann = StftConfig {
+            n_fft: 512,
+            hop_length: 160,
+            ..Default::default()
+        };
+        let hamming = StftConfig {
+            window: Window::Hamming,
+            ..hann.clone()
+        };
+        let mel_config = MelConfig {
+            sample_rate: 16_000.0,
+            n_mels: 40,
+            ..Default::default()
+        };
+        let signals = DeviceTensor::from_slice(&client, &signal(1.0, 4096), [1, 4096]);
+
+        let actual = melspectrogram(&signals, &hamming, &mel_config).to_vec();
+        let samples = window::<f32>(&client, Window::Hamming, 512);
+        let expected = apply_filterbank(
+            &mel_filterbank::<f32>(&client, 512, &mel_config),
+            &power_spectrogram(&stft(&signals, &samples, &hamming)),
+        );
+        assert_eq!(actual, expected.to_vec());
+        assert_ne!(
+            actual,
+            melspectrogram(&signals, &hann, &mel_config).to_vec()
+        );
     }
 }

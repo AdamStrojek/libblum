@@ -39,10 +39,10 @@ pub fn stft<F: Float + CubeElement>(
     let window = DeviceTensor::from_slice(client, window, [n_fft]);
     let config = StftConfig {
         n_fft,
-        win_length: None,
         hop_length,
         center: centered,
         onesided: one_sided,
+        ..Default::default()
     };
     let out = device::stft(&signals, &window, &config);
     let shape = out.real.shape()[1..].to_vec();

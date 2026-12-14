@@ -5,11 +5,11 @@ mod bridge;
 
 use burn_tensor::{DType, Device, Tensor};
 
-pub use crate::config::{DbConfig, DbReference, MelConfig, MelNorm, StftConfig};
+pub use crate::config::{DbConfig, DbReference, MelConfig, MelNorm, StftConfig, Window};
 use crate::device;
 use bridge::{Context, from_device, into_device};
 
-/// Batched STFT with a Hann window. `signals` is `[batch, samples]`; returns the real and
+/// Batched STFT. `signals` is `[batch, samples]`; returns the real and
 /// imaginary parts, each `[batch, n_freqs, n_frames]`.
 pub fn stft(signals: Tensor<2>, config: &StftConfig) -> (Tensor<3>, Tensor<3>) {
     let (out, ctx) = device_stft(signals, config);
@@ -32,11 +32,11 @@ pub fn magnitude_spectrogram(signals: Tensor<2>, config: &StftConfig) -> Tensor<
 
 fn device_stft(signals: Tensor<2>, config: &StftConfig) -> (device::StftOutput<f32>, Context) {
     let (input, ctx) = into_device(signals);
-    let window = device::hann_window::<f32>(input.client(), config.window_len());
+    let window = device::window::<f32>(input.client(), config.window, config.window_len());
     (device::stft(&input, &window, config), ctx)
 }
 
-/// Mel spectrogram (Hann window, power 2). `signals` is `[batch, samples]`; returns
+/// Mel spectrogram (power 2). `signals` is `[batch, samples]`; returns
 /// `[batch, n_mels, n_frames]`.
 ///
 /// Builds the window and filterbank on every call; use [`MelSpectrogram`] to reuse them.
@@ -45,7 +45,7 @@ pub fn melspectrogram(signals: Tensor<2>, stft: &StftConfig, mel: &MelConfig) ->
     from_device(device::melspectrogram(&input, stft, mel), &ctx)
 }
 
-/// A mel spectrogram with its Hann window and filterbank prepared once, for repeated use on
+/// A mel spectrogram with its window and filterbank prepared once, for repeated use on
 /// one device.
 #[derive(Clone, Debug)]
 pub struct MelSpectrogram {
@@ -295,5 +295,23 @@ mod tests {
             read(amplitude_to_db(magnitude, &db_config)),
             device::amplitude_to_db(&expected, &db_config).to_vec()
         );
+    }
+
+    #[test]
+    fn test_stft_uses_configured_window() {
+        let data = signals(1, 4096);
+        let tensor =
+            Tensor::<2>::from_data(TensorData::new(data.clone(), [1, 4096]), &Device::default());
+        let config = StftConfig {
+            window: Window::Blackman,
+            ..stft_config()
+        };
+        let client = crate::test_utils::test_client();
+        let expected = device::stft(
+            &DeviceTensor::from_slice(&client, &data, [1, 4096]),
+            &device::window(&client, Window::Blackman, config.n_fft),
+            &config,
+        );
+        assert_eq!(read(stft(tensor, &config).0), expected.real.to_vec());
     }
 }

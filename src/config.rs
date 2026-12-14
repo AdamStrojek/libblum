@@ -2,6 +2,15 @@
 
 pub use crate::convert::MelFormula;
 
+/// Window functions, all periodic (`scipy.signal.get_window` with `fftbins=True`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Window {
+    #[default]
+    Hann,
+    Hamming,
+    Blackman,
+}
+
 /// Short-time Fourier transform parameters (`librosa.stft` defaults).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StftConfig {
@@ -9,6 +18,9 @@ pub struct StftConfig {
     /// Length of the window, centred in the frame and surrounded by zeros when it is shorter
     /// than `n_fft`. `None` means `n_fft`.
     pub win_length: Option<usize>,
+    /// The window used where one is created from this configuration. `device::stft` takes the
+    /// window's samples instead.
+    pub window: Window,
     pub hop_length: usize,
     /// Reflect-pad `n_fft / 2` samples on both sides so frames are centred.
     pub center: bool,
@@ -21,6 +33,7 @@ impl Default for StftConfig {
         Self {
             n_fft: 2048,
             win_length: None,
+            window: Window::Hann,
             hop_length: 512,
             center: true,
             onesided: true,
@@ -119,6 +132,7 @@ mod tests {
         let c = StftConfig::default();
         assert_eq!(c.n_fft, 2048);
         assert_eq!(c.win_length, None);
+        assert_eq!(c.window, Window::Hann);
         assert_eq!(c.hop_length, 512);
         assert!(c.center);
         assert!(c.onesided);

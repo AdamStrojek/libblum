@@ -53,10 +53,10 @@ pub async fn run() -> String {
     let window = hann_window::<f32>(&client, 40);
     let config = StftConfig {
         n_fft: 40,
-        win_length: None,
         hop_length: 16,
         center: true,
         onesided: true,
+        ..Default::default()
     };
     let real = stft(&signals, &window, &config).real.to_vec_async().await;
     let expected = [118.7762f32, 320.2438, 640.0, 959.9999, 1279.3949, 1460.2238];
