@@ -7,6 +7,39 @@ use libblum::{
 };
 use wasm_bindgen::prelude::*;
 
+/// Largest error of one frame against an f64 DFT, relative to the largest expected value.
+async fn fft_error(client: &cubecl::prelude::Client, n_fft: usize) -> f32 {
+    let frame: Vec<f32> = (0..n_fft)
+        .map(|i| ((i * 7919) % 1009) as f32 / 1009.0 - 0.4)
+        .collect();
+    let window = hann_window::<f32>(client, n_fft);
+    let config = StftConfig {
+        n_fft,
+        center: false,
+        ..Default::default()
+    };
+    let signals = DeviceTensor::from_slice(client, &frame, [1, n_fft]);
+    let out = stft(&signals, &window, &config);
+    let (real, imag) = (out.real.to_vec_async().await, out.imag.to_vec_async().await);
+    let window = window.to_vec_async().await;
+
+    let (mut error, mut peak) = (0.0f64, 0.0f64);
+    for (f, (re, im)) in real.iter().zip(&imag).enumerate() {
+        let (mut ref_re, mut ref_im) = (0.0f64, 0.0f64);
+        for (k, (x, w)) in frame.iter().zip(&window).enumerate() {
+            let x = *x as f64 * *w as f64;
+            let angle = -2.0 * std::f64::consts::PI * ((k * f) % n_fft) as f64 / n_fft as f64;
+            ref_re += x * angle.cos();
+            ref_im += x * angle.sin();
+        }
+        error = error
+            .max((*re as f64 - ref_re).abs())
+            .max((*im as f64 - ref_im).abs());
+        peak = peak.max(ref_re.hypot(ref_im));
+    }
+    (error / peak) as f32
+}
+
 /// Returns a one-line report starting with `OK` or `FAIL`.
 #[wasm_bindgen]
 pub async fn run() -> String {
@@ -31,6 +64,11 @@ pub async fn run() -> String {
         .iter()
         .zip(expected)
         .fold(0.0f32, |m, (a, e)| m.max((a - e).abs()));
+
+    let mut fft_err = 0.0f32;
+    for n_fft in [400, 2048] {
+        fft_err = fft_err.max(fft_error(&client, n_fft).await);
+    }
 
     // Mel spectrogram with librosa defaults on two 1-second 440 Hz tones.
     let samples = 22_050;
@@ -88,6 +126,7 @@ pub async fn run() -> String {
         .fold(0.0f32, f32::max);
 
     let ok = stft_err < 1e-2
+        && fft_err < 1e-5
         && shape == [2, 128, 44]
         && finite
         && max > 0.0
@@ -96,7 +135,7 @@ pub async fn run() -> String {
         && db_values.len() == values.len()
         && db_err < 1e-2;
     format!(
-        "{} stft_err={stft_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
+        "{} stft_err={stft_err:e} fft_err={fft_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
         if ok { "OK" } else { "FAIL" }
     )
 }

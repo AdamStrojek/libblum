@@ -206,10 +206,15 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
   `librosa`'s `fftbins=True`.
 - **Padding.** `stft(centered = true)` reflect-pads `n_fft / 2` samples on each side, like
   `torch.stft(center=True, pad_mode="reflect")`.
-- **Window length.** For now the window must be exactly `n_fft` samples long.
+- **Window length.** `StftConfig::win_length` sets a window shorter than `n_fft`; it is centred in
+  the frame and surrounded by zeros, as in librosa. The default is `n_fft`. The host `stft` takes
+  windows of exactly `n_fft` samples.
+- **FFT sizes.** Even `n_fft` whose half is a product of 2, 3 and 5 (400, 480, 512, 2048, ...) are
+  computed with an FFT, up to at least `n_fft = 4096`; the limit depends on the GPU's workgroup
+  memory. Any other size also works, but uses a direct DFT that is many times slower.
 - **Mel scale.** `MelFormula::Slaney` (the default, same as librosa) or `MelFormula::HTK`.
 - **Defaults.** `StftConfig::default()` is `n_fft = 2048`, `hop_length = 512`, `center = true`,
-  `onesided = true`. `MelConfig::default()` is `sample_rate = 22050`, `n_mels = 128`,
+  `onesided = true`, `win_length = n_fft`. `MelConfig::default()` is `sample_rate = 22050`, `n_mels = 128`,
   `fmin = 0`, `fmax = sample_rate / 2`, Slaney mel scale and Slaney normalization, like
   `librosa.feature.melspectrogram`.
 - **Decibels.** `power_to_db` follows `librosa.power_to_db` and its defaults
@@ -222,6 +227,23 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
   STFT and `[batch, n_mels, n_frames]` for the mel spectrogram.
 - **Host `mel`.** `filter::mel` keeps unnormalized triangles (`norm=None`); use
   `device::mel_filterbank` with `MelNorm::Slaney` for librosa's default.
+
+## Performance
+
+Time to process 30 seconds of audio on an Apple M3 Pro:
+
+| `n_fft` / hop | STFT (GPU) | Log-mel (GPU) | STFT with `rustfft` (one CPU thread) |
+|---|---|---|---|
+| 400 / 160 | 0.16 ms | 0.91 ms (80 bands) | 7.4 ms |
+| 512 / 160 | 0.18 ms | 1.04 ms (80 bands) | 3.2 ms |
+| 2048 / 512 | 0.36 ms | 1.67 ms (128 bands) | 7.6 ms |
+
+The GPU times are averages under continuous load. A single call takes longer, because the GPU has
+to wake up first and the kernels are compiled on first use. Measure on your machine with:
+
+```sh
+cargo bench --bench stft
+```
 
 ## Testing
 
