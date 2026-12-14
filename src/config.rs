@@ -70,12 +70,21 @@ impl Default for MelConfig {
     }
 }
 
-/// Decibel conversion parameters (`librosa.power_to_db` defaults).
+/// The level that corresponds to 0 dB (`ref` in librosa).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DbReference {
+    /// A fixed level. Its sign is ignored.
+    Value(f32),
+    /// The maximum of each recording (`ref=np.max` in librosa).
+    Peak,
+}
+
+/// Decibel conversion parameters. The default is that of `librosa.power_to_db`; see
+/// [`DbConfig::amplitude`] for amplitudes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DbConfig {
-    /// The power that corresponds to 0 dB (`ref` in librosa).
-    pub reference: f32,
-    /// Smaller powers are raised to this value before taking the logarithm.
+    pub reference: DbReference,
+    /// Smaller inputs are raised to this value before taking the logarithm.
     pub amin: f32,
     /// Limits the output to this many decibels below the peak; `None` means no limit.
     pub top_db: Option<f32>,
@@ -84,9 +93,19 @@ pub struct DbConfig {
 impl Default for DbConfig {
     fn default() -> Self {
         Self {
-            reference: 1.0,
+            reference: DbReference::Value(1.0),
             amin: 1e-10,
             top_db: Some(80.0),
+        }
+    }
+}
+
+impl DbConfig {
+    /// Defaults of `librosa.amplitude_to_db`: like [`DbConfig::default`], but with `amin = 1e-5`.
+    pub fn amplitude() -> Self {
+        Self {
+            amin: 1e-5,
+            ..Default::default()
         }
     }
 }
@@ -119,8 +138,17 @@ mod tests {
     #[test]
     fn test_db_defaults() {
         let c = DbConfig::default();
-        assert_eq!(c.reference, 1.0);
+        assert_eq!(c.reference, DbReference::Value(1.0));
         assert_eq!(c.amin, 1e-10);
         assert_eq!(c.top_db, Some(80.0));
+    }
+
+    #[test]
+    fn test_amplitude_db_defaults() {
+        let expected = DbConfig {
+            amin: 1e-5,
+            ..Default::default()
+        };
+        assert_eq!(DbConfig::amplitude(), expected);
     }
 }

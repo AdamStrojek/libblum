@@ -5,17 +5,35 @@ mod bridge;
 
 use burn_tensor::{DType, Device, Tensor};
 
-pub use crate::config::{DbConfig, MelConfig, MelNorm, StftConfig};
+pub use crate::config::{DbConfig, DbReference, MelConfig, MelNorm, StftConfig};
 use crate::device;
-use bridge::{from_device, into_device};
+use bridge::{Context, from_device, into_device};
 
 /// Batched STFT with a Hann window. `signals` is `[batch, samples]`; returns the real and
 /// imaginary parts, each `[batch, n_freqs, n_frames]`.
 pub fn stft(signals: Tensor<2>, config: &StftConfig) -> (Tensor<3>, Tensor<3>) {
+    let (out, ctx) = device_stft(signals, config);
+    (from_device(out.real, &ctx), from_device(out.imag, &ctx))
+}
+
+/// Power spectrogram `re² + im²`. `signals` is `[batch, samples]`; returns
+/// `[batch, n_freqs, n_frames]`.
+pub fn power_spectrogram(signals: Tensor<2>, config: &StftConfig) -> Tensor<3> {
+    let (out, ctx) = device_stft(signals, config);
+    from_device(device::power_spectrogram(&out), &ctx)
+}
+
+/// Magnitude (amplitude) spectrogram. `signals` is `[batch, samples]`; returns
+/// `[batch, n_freqs, n_frames]`.
+pub fn magnitude_spectrogram(signals: Tensor<2>, config: &StftConfig) -> Tensor<3> {
+    let (out, ctx) = device_stft(signals, config);
+    from_device(device::magnitude_spectrogram(&out), &ctx)
+}
+
+fn device_stft(signals: Tensor<2>, config: &StftConfig) -> (device::StftOutput<f32>, Context) {
     let (input, ctx) = into_device(signals);
     let window = device::hann_window::<f32>(input.client(), config.window_len());
-    let out = device::stft(&input, &window, config);
-    (from_device(out.real, &ctx), from_device(out.imag, &ctx))
+    (device::stft(&input, &window, config), ctx)
 }
 
 /// Mel spectrogram (Hann window, power 2). `signals` is `[batch, samples]`; returns
@@ -64,6 +82,13 @@ pub fn fix_length(signals: Tensor<2>, length: usize) -> Tensor<2> {
 pub fn power_to_db(power: Tensor<3>, config: &DbConfig) -> Tensor<3> {
     let (input, ctx) = into_device(power);
     from_device(device::power_to_db(&input, config), &ctx)
+}
+
+/// Converts an amplitude spectrogram `[batch, bins, frames]` to decibels. Use it with
+/// [`DbConfig::amplitude`]; see [`device::amplitude_to_db`].
+pub fn amplitude_to_db(amplitude: Tensor<3>, config: &DbConfig) -> Tensor<3> {
+    let (input, ctx) = into_device(amplitude);
+    from_device(device::amplitude_to_db(&input, config), &ctx)
 }
 
 #[cfg(test)]
@@ -242,5 +267,33 @@ mod tests {
         let db = power_to_db(power, &DbConfig::default());
         assert!(db.is_autodiff());
         crate::test_utils::assert_close(&read(db), &[0.0, -10.0], 1e-4);
+    }
+
+    #[test]
+    fn test_spectrograms_match_device() {
+        let data = signals(2, 4096);
+        let tensor =
+            Tensor::<2>::from_data(TensorData::new(data.clone(), [2, 4096]), &Device::default());
+        let client = crate::test_utils::test_client();
+        let config = stft_config();
+        let spec = device::stft(
+            &DeviceTensor::from_slice(&client, &data, [2, 4096]),
+            &device::hann_window(&client, config.n_fft),
+            &config,
+        );
+
+        let power = read(power_spectrogram(tensor.clone(), &config));
+        assert_eq!(power, device::power_spectrogram(&spec).to_vec());
+
+        let magnitude = magnitude_spectrogram(tensor, &config);
+        assert_eq!(magnitude.dims(), [2, 257, 33]);
+        let expected = device::magnitude_spectrogram(&spec);
+        assert_eq!(read(magnitude.clone()), expected.to_vec());
+
+        let db_config = DbConfig::amplitude();
+        assert_eq!(
+            read(amplitude_to_db(magnitude, &db_config)),
+            device::amplitude_to_db(&expected, &db_config).to_vec()
+        );
     }
 }

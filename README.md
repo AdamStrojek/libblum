@@ -217,10 +217,10 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
   `onesided = true`, `win_length = n_fft`. `MelConfig::default()` is `sample_rate = 22050`, `n_mels = 128`,
   `fmin = 0`, `fmax = sample_rate / 2`, Slaney mel scale and Slaney normalization, like
   `librosa.feature.melspectrogram`.
-- **Decibels.** `power_to_db` follows `librosa.power_to_db` and its defaults
-  (`DbConfig::default()` is `reference = 1`, `amin = 1e-10`, `top_db = 80`). The one difference:
-  `top_db` is relative to the maximum of each recording, not of the whole batch, so a batch gives
-  the same result as separate calls.
+- **Decibels.** `power_to_db` and `amplitude_to_db` follow librosa and its defaults
+  (`DbConfig::default()` for power, `DbConfig::amplitude()` for amplitude). `DbReference::Peak` is
+  `ref=np.max`. As in librosa 1.0, the peak is that of each recording, so a batch gives the same
+  result as separate calls. NaN input is not detected and usually comes out as the lowest level.
 - **Fixed length.** `fix_length` appends zeros to short signals and cuts off the end of long ones,
   like `librosa.util.fix_length`.
 - **Batched layout.** Device and burn functions return `[batch, n_freqs, n_frames]` for the

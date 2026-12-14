@@ -6,30 +6,51 @@ use crate::{
     util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
 };
 
+/// `re² + im²`, or its square root.
 #[cube(launch_unchecked)]
-fn power_kernel<F: Float>(real: &[F], imag: &[F], output: &mut [F]) {
+fn spectrogram_kernel<F: Float>(
+    real: &[F],
+    imag: &[F],
+    output: &mut [F],
+    #[comptime] magnitude: bool,
+) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
     let (re, im) = (real[ABSOLUTE_POS], imag[ABSOLUTE_POS]);
-    output[ABSOLUTE_POS] = re * re + im * im;
+    let power = re * re + im * im;
+    if comptime!(magnitude) {
+        output[ABSOLUTE_POS] = power.sqrt();
+    } else {
+        output[ABSOLUTE_POS] = power;
+    }
 }
 
 /// Power spectrogram `re² + im²`, same shape as the STFT parts.
 pub fn power_spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>) -> DeviceTensor<F> {
+    spectrogram(stft, false)
+}
+
+/// Magnitude (amplitude) spectrogram `sqrt(re² + im²)`, same shape as the STFT parts.
+pub fn magnitude_spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>) -> DeviceTensor<F> {
+    spectrogram(stft, true)
+}
+
+fn spectrogram<F: Float + CubeElement>(stft: &StftOutput<F>, magnitude: bool) -> DeviceTensor<F> {
     let output = DeviceTensor::<F>::empty(stft.real.client(), stft.real.shape());
     if output.is_empty() {
         return output;
     }
     let (count, dim) = cube_count_and_dim_1d(output.len());
     unsafe {
-        power_kernel::launch_unchecked::<F>(
+        spectrogram_kernel::launch_unchecked::<F>(
             stft.real.client(),
             count,
             dim,
             stft.real.buffer_arg(),
             stft.imag.buffer_arg(),
             output.buffer_arg(),
+            magnitude,
         );
     }
     output
@@ -320,5 +341,17 @@ mod tests {
             &power_spectrogram(&spec),
         );
         assert_eq!(prepared.compute(&signals).to_vec(), expected.to_vec());
+    }
+
+    #[test]
+    fn test_magnitude_spectrogram() {
+        let client = test_client();
+        let out = StftOutput {
+            real: DeviceTensor::<f32>::from_slice(&client, &[3.0, 0.0, -5.0], [1, 1, 3]),
+            imag: DeviceTensor::<f32>::from_slice(&client, &[4.0, 0.0, 12.0], [1, 1, 3]),
+        };
+        let magnitude = magnitude_spectrogram(&out);
+        assert_eq!(magnitude.shape(), &[1, 1, 3]);
+        assert_close(&magnitude.to_vec(), &[5.0, 0.0, 13.0], 1e-5);
     }
 }
