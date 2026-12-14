@@ -4,6 +4,7 @@ mod db;
 mod fft;
 mod length;
 mod mel;
+mod mfcc;
 mod spectrogram;
 mod stft;
 mod tensor;
@@ -12,6 +13,7 @@ mod window;
 pub use db::{amplitude_to_db, power_to_db};
 pub use length::fix_length;
 pub use mel::{mel_filterbank, mel_frequencies};
+pub use mfcc::mfcc;
 pub use spectrogram::{
     MelSpectrogram, apply_filterbank, magnitude_spectrogram, melspectrogram, power_spectrogram,
 };

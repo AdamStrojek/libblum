@@ -5,7 +5,9 @@ mod bridge;
 
 use burn_tensor::{DType, Device, Tensor};
 
-pub use crate::config::{DbConfig, DbReference, MelConfig, MelNorm, PadMode, StftConfig, Window};
+pub use crate::config::{
+    DbConfig, DbReference, MelConfig, MelNorm, MfccConfig, PadMode, StftConfig, Window,
+};
 use crate::device;
 use bridge::{Context, from_device, into_device};
 
@@ -89,6 +91,13 @@ pub fn power_to_db(power: Tensor<3>, config: &DbConfig) -> Tensor<3> {
 pub fn amplitude_to_db(amplitude: Tensor<3>, config: &DbConfig) -> Tensor<3> {
     let (input, ctx) = into_device(amplitude);
     from_device(device::amplitude_to_db(&input, config), &ctx)
+}
+
+/// Mel-frequency cepstral coefficients of a log-mel spectrogram: `[batch, n_mels, frames]` →
+/// `[batch, n_mfcc, frames]`; see [`device::mfcc`].
+pub fn mfcc(log_mel: Tensor<3>, config: &MfccConfig) -> Tensor<3> {
+    let (input, ctx) = into_device(log_mel);
+    from_device(device::mfcc(&input, config), &ctx)
 }
 
 #[cfg(test)]
@@ -313,5 +322,22 @@ mod tests {
             &config,
         );
         assert_eq!(read(stft(tensor, &config).0), expected.real.to_vec());
+    }
+
+    #[test]
+    fn test_mfcc_matches_device() {
+        let log_mel = signals(2, 40 * 10);
+        let tensor = Tensor::<3>::from_data(
+            TensorData::new(log_mel.clone(), [2, 40, 10]),
+            &Device::default(),
+        );
+        let out = mfcc(tensor, &MfccConfig::default());
+        assert_eq!(out.dims(), [2, 20, 10]);
+        let client = crate::test_utils::test_client();
+        let expected = device::mfcc(
+            &DeviceTensor::from_slice(&client, &log_mel, [2, 40, 10]),
+            &MfccConfig::default(),
+        );
+        assert_eq!(read(out), expected.to_vec());
     }
 }

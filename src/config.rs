@@ -141,6 +141,24 @@ impl DbConfig {
     }
 }
 
+/// MFCC parameters (`librosa.feature.mfcc` defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MfccConfig {
+    /// Number of coefficients to keep.
+    pub n_mfcc: usize,
+    /// Cepstral liftering coefficient; 0 disables liftering.
+    pub lifter: f32,
+}
+
+impl Default for MfccConfig {
+    fn default() -> Self {
+        Self {
+            n_mfcc: 20,
+            lifter: 0.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +201,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(DbConfig::amplitude(), expected);
+    }
+
+    #[test]
+    fn test_mfcc_defaults() {
+        let expected = MfccConfig {
+            n_mfcc: 20,
+            lifter: 0.0,
+        };
+        assert_eq!(MfccConfig::default(), expected);
     }
 }
