@@ -2,8 +2,8 @@
 
 use cubecl::wgpu::{RuntimeOptions, WebGpu, WgpuDevice, init_setup_async};
 use libblum::{
-    config::{MelConfig, StftConfig},
-    device::{DeviceTensor, MelSpectrogram, hann_window, stft},
+    config::{DbConfig, DbReference, MelConfig, MfccConfig, PadMode, StftConfig},
+    device::{DeviceTensor, MelSpectrogram, amplitude_to_db, fix_length, hann_window, mfcc, stft},
 };
 use wasm_bindgen::prelude::*;
 
@@ -40,6 +40,75 @@ async fn fft_error(client: &cubecl::prelude::Client, n_fft: usize) -> f32 {
     (error / peak) as f32
 }
 
+/// Largest difference from values computed with librosa and NumPy (see the tests of libblum).
+async fn parity_error(client: &cubecl::prelude::Client) -> f32 {
+    let mut pairs: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
+
+    let amplitude = DeviceTensor::from_slice(client, &[1.0, 0.1, 0.0, 2.0], [1, 1, 4]);
+    let config = DbConfig {
+        reference: DbReference::Peak,
+        ..DbConfig::amplitude()
+    };
+    let db = amplitude_to_db(&amplitude, &config);
+    pairs.push((db.to_vec_async().await, vec![-6.0206, -26.0206, -80.0, 0.0]));
+
+    let signal = DeviceTensor::from_slice(client, &[1.0, 2.0, 3.0, 4.0], [2, 2]);
+    pairs.push((
+        fix_length(&signal, 3).to_vec_async().await,
+        vec![1.0, 2.0, 0.0, 3.0, 4.0, 0.0],
+    ));
+
+    let noise: Vec<f32> = (0..20)
+        .map(|i| ((i * 7919) % 1009) as f32 / 1009.0 - 0.4)
+        .collect();
+    let signals = DeviceTensor::from_slice(client, &noise, [1, 20]);
+    for (pad_mode, first, last) in [
+        (PadMode::Constant, 0.1444129, 0.1719399),
+        (PadMode::Reflect, -0.1111741, 0.3216796),
+        (PadMode::Edge, 0.3444129, 0.5935454),
+    ] {
+        let config = StftConfig {
+            n_fft: 8,
+            hop_length: 4,
+            pad_mode,
+            ..Default::default()
+        };
+        let window = hann_window::<f32>(client, 8);
+        let real = stft(&signals, &window, &config).real.to_vec_async().await;
+        pairs.push((vec![real[6], real[11]], vec![first, last]));
+    }
+
+    let log_mel: Vec<f32> = (0..24)
+        .map(|i| ((7 * (i / 3) + 3 * (i % 3)) % 11) as f32 - 20.0)
+        .collect();
+    let log_mel = DeviceTensor::from_slice(client, &log_mel, [1, 8, 3]);
+    let config = MfccConfig {
+        n_mfcc: 2,
+        lifter: 0.0,
+    };
+    pairs.push((
+        mfcc(&log_mel, &config).to_vec_async().await,
+        vec![-41.7193, -41.0122, -44.1942, -2.6155, 0.8846, 2.7789],
+    ));
+
+    let mut error = 0.0f32;
+    for (actual, expected) in pairs {
+        if actual.len() != expected.len() {
+            return f32::INFINITY;
+        }
+        for (a, e) in actual.iter().zip(&expected) {
+            let difference = (a - e).abs();
+            // NaN must not pass.
+            error = if difference.is_nan() {
+                f32::INFINITY
+            } else {
+                error.max(difference)
+            };
+        }
+    }
+    error
+}
+
 /// Returns a one-line report starting with `OK` or `FAIL`.
 #[wasm_bindgen]
 pub async fn run() -> String {
@@ -56,6 +125,7 @@ pub async fn run() -> String {
         hop_length: 16,
         center: true,
         onesided: true,
+        pad_mode: PadMode::Reflect,
         ..Default::default()
     };
     let real = stft(&signals, &window, &config).real.to_vec_async().await;
@@ -70,10 +140,15 @@ pub async fn run() -> String {
         fft_err = fft_err.max(fft_error(&client, n_fft).await);
     }
 
-    // Mel spectrogram with librosa defaults on two 1-second 440 Hz tones.
+    let parity_err = parity_error(&client).await;
+
+    // Mel spectrogram with librosa defaults on a loud and a quiet 1-second 440 Hz tone.
     let samples = 22_050;
     let tone: Vec<f32> = (0..2 * samples)
-        .map(|i| (2.0 * std::f32::consts::PI * 440.0 * (i % samples) as f32 / 22_050.0).sin())
+        .map(|i| {
+            let gain = if i < samples { 1.0 } else { 0.001 };
+            gain * (2.0 * std::f32::consts::PI * 440.0 * (i % samples) as f32 / 22_050.0).sin()
+        })
         .collect();
     let signals = DeviceTensor::from_slice(&client, &tone, [2, samples]);
     let mel = MelSpectrogram::<f32>::new(&client, &StftConfig::default(), &MelConfig::default())
@@ -127,6 +202,7 @@ pub async fn run() -> String {
 
     let ok = stft_err < 1e-2
         && fft_err < 1e-5
+        && parity_err < 1e-3
         && shape == [2, 128, 44]
         && finite
         && max > 0.0
@@ -135,7 +211,7 @@ pub async fn run() -> String {
         && db_values.len() == values.len()
         && db_err < 1e-2;
     format!(
-        "{} stft_err={stft_err:e} fft_err={fft_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
+        "{} stft_err={stft_err:e} fft_err={fft_err:e} parity_err={parity_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
         if ok { "OK" } else { "FAIL" }
     )
 }

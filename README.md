@@ -198,6 +198,25 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
 # serve this directory over HTTP and open index.html in a browser with WebGPU
 ```
 
+## librosa equivalents
+
+Device functions take and return `[batch, ...]` tensors; `libblum::burn` has the same functions for
+burn tensors, except where noted.
+
+| librosa 1.0 | libblum | Remaining differences |
+|---|---|---|
+| `stft` | `device::stft`, `StftConfig` | real and imaginary parts are separate; windows: Hann, Hamming, Blackman or your own samples (device layer); padding: constant, reflect, edge |
+| `feature.melspectrogram` | `device::melspectrogram`, `MelSpectrogram` | power 2 only |
+| `filters.mel` | `device::mel_filterbank` (device only) | `norm` is Slaney or none |
+| `power_to_db`, `amplitude_to_db` | `device::power_to_db`, `device::amplitude_to_db`, `DbConfig` | `ref` is a number or the peak |
+| `feature.mfcc(S=...)` | `device::mfcc`, `MfccConfig` | orthonormal DCT-II only; takes a log-mel spectrogram |
+| `util.fix_length` | `device::fix_length` | samples axis only, pads with zeros |
+| `abs(stft)`, `abs(stft) ** 2` | `device::magnitude_spectrogram`, `device::power_spectrogram` | |
+
+With `PadMode::Reflect`, the last frame can differ from librosa 1.0.1, which reflects too few samples
+when that frame ends exactly at the end of the padded signal. libblum agrees with NumPy and
+`torch.stft` there.
+
 ## Conventions
 
 - **Layout.** Outputs are row-major. `stft` returns `[n_freqs, n_frames]` as two separate
@@ -217,9 +236,9 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
   memory. Any other size also works, but uses a direct DFT that is many times slower.
 - **Mel scale.** `MelFormula::Slaney` (the default, same as librosa) or `MelFormula::HTK`.
 - **Defaults.** `StftConfig::default()` is `n_fft = 2048`, `hop_length = 512`, `center = true`,
-  `onesided = true`, `win_length = n_fft`. `MelConfig::default()` is `sample_rate = 22050`, `n_mels = 128`,
-  `fmin = 0`, `fmax = sample_rate / 2`, Slaney mel scale and Slaney normalization, like
-  `librosa.feature.melspectrogram`.
+  `onesided = true`, `win_length = n_fft`, a Hann window and zero padding. `MelConfig::default()`
+  is `sample_rate = 22050`, `n_mels = 128`, `fmin = 0`, `fmax = sample_rate / 2`, Slaney mel scale
+  and Slaney normalization, like `librosa.feature.melspectrogram`.
 - **Decibels.** `power_to_db` and `amplitude_to_db` follow librosa and its defaults
   (`DbConfig::default()` for power, `DbConfig::amplitude()` for amplitude). `DbReference::Peak` is
   `ref=np.max`. As in librosa 1.0, the peak is that of each recording, so a batch gives the same
