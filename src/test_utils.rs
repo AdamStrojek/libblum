@@ -69,6 +69,40 @@ pub(crate) fn reference_stft(
     (real, imag, [n_freqs, n_frames])
 }
 
+/// Asserts that a few bins across the spectrum of `signal` match an f64 DFT, within `tolerance`
+/// relative to the largest of them. For sizes where the full reference would take too long.
+pub(crate) fn assert_bins_close(signal: &[f32], real: &[f32], imag: &[f32], tolerance: f64) {
+    let n = signal.len();
+    assert_eq!((real.len(), imag.len()), (n, n));
+    let bins = [0, 1, n / 3, n / 2, n - n / 7, n - 2, n - 1];
+    let expected = bins.map(|f| {
+        signal
+            .iter()
+            .enumerate()
+            .fold((0.0f64, 0.0f64), |(re, im), (k, &x)| {
+                let angle = -2.0 * std::f64::consts::PI * ((k * f) % n) as f64 / n as f64;
+                (re + x as f64 * angle.cos(), im + x as f64 * angle.sin())
+            })
+    });
+    let peak = expected
+        .iter()
+        .fold(0.0f64, |m, (re, im)| m.max(re.hypot(*im)));
+    for (f, (re, im)) in bins.into_iter().zip(expected) {
+        let error = (real[f] as f64 - re).hypot(imag[f] as f64 - im);
+        assert!(
+            error <= tolerance * peak,
+            "bin {f} of {n}: error {error}, peak {peak}"
+        );
+    }
+}
+
+/// A tone near the end of the spectrum, so that bins with a large index are not close to zero.
+pub(crate) fn high_bin_signal(n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|k| (2.0 * std::f64::consts::PI * k as f64 / n as f64).cos() as f32)
+        .collect()
+}
+
 fn reference_hz_to_mel(hz: f64, htk: bool) -> f64 {
     if htk {
         return 2595.0 * (1.0 + hz / 700.0).log10();

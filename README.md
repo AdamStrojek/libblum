@@ -230,16 +230,21 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
 
 ## Performance
 
-Time to process 30 seconds of audio on an Apple M3 Pro:
+30 seconds of audio on an Apple M3 Pro:
 
-| `n_fft` / hop | STFT (GPU) | Log-mel (GPU) | STFT with `rustfft` (one CPU thread) |
-|---|---|---|---|
-| 400 / 160 | 0.16 ms | 0.91 ms (80 bands) | 7.4 ms |
-| 512 / 160 | 0.18 ms | 1.04 ms (80 bands) | 3.2 ms |
-| 2048 / 512 | 0.36 ms | 1.67 ms (128 bands) | 7.6 ms |
+| `n_fft` / hop / mel bands | STFT, data on the GPU | Log-mel, data on the GPU | Log-mel, host to host | STFT with `rustfft` |
+|---|---|---|---|---|
+| 400 / 160 / 80 | 0.16 ms | 0.91 ms | 3.0 ms | 7.4 ms |
+| 512 / 160 / 80 | 0.18 ms | 1.04 ms | 3.5 ms | 3.2 ms |
+| 2048 / 512 / 128 | 0.36 ms | 1.67 ms | 3.4 ms | 7.6 ms |
 
-The GPU times are averages under continuous load. A single call takes longer, because the GPU has
-to wake up first and the kernels are compiled on first use. Measure on your machine with:
+- **Data on the GPU:** the average when the GPU is kept busy, without any transfers. This is what
+  you add to a pipeline whose input and output stay on the GPU.
+- **Host to host:** one call at a time, including the upload of the samples and reading the result
+  back. For a single STFT of data in host memory, the GPU gives little or no advantage over the CPU.
+- **`rustfft`:** a complex FFT of every frame on one CPU thread, data in host memory.
+
+The first call is slower, because kernels are compiled on first use. Measure on your machine with:
 
 ```sh
 cargo bench --bench stft

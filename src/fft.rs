@@ -22,14 +22,16 @@ fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F
 
     let n = ABSOLUTE_POS;
 
-    // #[unroll(true)]
+    // `(k * n) % len`, kept as a running value so that the product cannot overflow u32. The small
+    // exact phase also keeps f32 accurate for large inputs.
+    let mut phase = 0usize;
     for k in 0..input.len() {
-        // Exact integer phase keeps the angle small, so f32 stays accurate for large n.
-        let angle = angle_increment * F::cast_from((k * n) % input.len());
+        let angle = angle_increment * F::cast_from(phase);
 
         // Combine the multiplication and addition
         real += input[k] * F::cos(angle);
         imag += input[k] * F::sin(angle);
+        phase = (phase + n) % input.len();
     }
 
     // Store the real and imaginary parts in an interleaved manner
@@ -97,7 +99,7 @@ pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{assert_close, test_client};
+    use crate::test_utils::{assert_bins_close, assert_close, high_bin_signal, test_client};
 
     #[test]
     fn test_fft() {
@@ -134,9 +136,17 @@ mod tests {
     }
 
     #[test]
-    fn test_fft_large_matches_reference() {
-        // Large n: the angle must not be computed from the raw f32 product k * n.
-        assert_matches_reference(8192, 1e-5);
+    fn test_large_dft_matches_reference() {
+        // Not an FFT size: the angle must not be computed from the raw f32 product k * n.
+        assert_matches_reference(8191, 1e-5);
+    }
+
+    #[test]
+    fn test_index_product_beyond_u32() {
+        // Too large for the FFT, and (n - 1)² does not fit in u32.
+        let input = high_bin_signal(72_000);
+        let (real, imag) = fft(&test_client(), &input);
+        assert_bins_close(&input, &real, &imag, 1e-4);
     }
 
     #[test]

@@ -64,6 +64,15 @@ impl Case {
         }
     }
 
+    fn mel_spectrogram(&self, client: &Client) -> MelSpectrogram<f32> {
+        let mel_config = MelConfig {
+            sample_rate: self.sample_rate as f32,
+            n_mels: self.n_mels,
+            ..Default::default()
+        };
+        MelSpectrogram::new(client, &self.stft_config(), &mel_config)
+    }
+
     fn id(&self) -> BenchmarkId {
         BenchmarkId::from_parameter(self.n_fft)
     }
@@ -105,16 +114,30 @@ fn gpu(c: &mut Criterion) {
     for case in &CASES {
         let signal = case.signal();
         let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
-        let mel_config = MelConfig {
-            sample_rate: case.sample_rate as f32,
-            n_mels: case.n_mels,
-            ..Default::default()
-        };
-        let mel = MelSpectrogram::<f32>::new(&client, &case.stft_config(), &mel_config);
+        let mel = case.mel_spectrogram(&client);
         let db = DbConfig::default();
         group.bench_function(case.id(), |b| {
             b.iter_custom(|iters| {
                 time_gpu(&client, iters, || power_to_db(&mel.compute(&signals), &db))
+            })
+        });
+    }
+    group.finish();
+}
+
+/// From samples in host memory to a log-mel spectrogram in host memory, one call at a time.
+fn gpu_round_trip(c: &mut Criterion) {
+    let client = cubecl::Device::Wgpu(Default::default()).client();
+
+    let mut group = c.benchmark_group("gpu_log_mel_round_trip");
+    for case in &CASES {
+        let signal = case.signal();
+        let mel = case.mel_spectrogram(&client);
+        let db = DbConfig::default();
+        group.bench_function(case.id(), |b| {
+            b.iter(|| {
+                let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
+                power_to_db(&mel.compute(&signals), &db).to_vec()
             })
         });
     }
@@ -162,5 +185,5 @@ fn cpu(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, gpu, cpu);
+criterion_group!(benches, gpu, gpu_round_trip, cpu);
 criterion_main!(benches);

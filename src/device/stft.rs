@@ -63,12 +63,15 @@ fn dft_stft_kernel<F: Float>(
     let angle_step = F::new(-2.0_f32 * core::f32::consts::PI) / F::cast_from(n_fft);
     let mut re = F::new(0.0_f32);
     let mut im = F::new(0.0_f32);
+    // `(k * f) % n_fft`, kept as a running value so that the product cannot overflow u32. The small
+    // exact phase also keeps f32 accurate for large n_fft.
+    let mut phase = 0usize;
     for k in 0..n_fft {
         let x = input[start + k] * window[k];
-        // Exact integer phase keeps the angle small, so f32 stays accurate for large n_fft.
-        let angle = angle_step * F::cast_from((k * f) % n_fft);
+        let angle = angle_step * F::cast_from(phase);
         re += x * F::cos(angle);
         im += x * F::sin(angle);
+        phase = (phase + f) % n_fft;
     }
 
     let idx = b * real.stride(0) + f * real.stride(1) + t * real.stride(2);
@@ -269,7 +272,9 @@ mod tests {
     use super::*;
     use crate::{
         device::hann_window,
-        test_utils::{assert_close, reference_stft, test_client},
+        test_utils::{
+            assert_bins_close, assert_close, high_bin_signal, reference_stft, test_client,
+        },
     };
 
     fn sine(freq: f32, sr: f32, n: usize) -> Vec<f32> {
@@ -450,9 +455,30 @@ mod tests {
 
     #[test]
     fn test_fallback_sizes_match_reference() {
-        for n_fft in [1, 2, 7, 14, 257, 441] {
-            assert_matches_reference(n_fft, true, 1e-3);
+        for n_fft in [1, 2, 7, 14, 257, 441, 2051] {
+            assert_matches_reference(n_fft, true, 1e-5);
         }
+    }
+
+    #[test]
+    fn test_frame_larger_than_shared_memory() {
+        // A size the FFT could factor, but no GPU has the shared memory for it. The product of
+        // the frequency and sample indices does not fit in u32.
+        let client = test_client();
+        let n_fft = 72_000;
+        let frame = high_bin_signal(n_fft);
+        let config = StftConfig {
+            n_fft,
+            center: false,
+            onesided: false,
+            ..Default::default()
+        };
+        let out = stft(
+            &DeviceTensor::from_slice(&client, &frame, [n_fft]),
+            &DeviceTensor::from_slice(&client, &vec![1.0; n_fft], [n_fft]),
+            &config,
+        );
+        assert_bins_close(&frame, &out.real.to_vec(), &out.imag.to_vec(), 1e-4);
     }
 
     #[test]
