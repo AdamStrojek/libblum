@@ -59,6 +59,27 @@ impl Default for MelConfig {
     }
 }
 
+/// Decibel conversion parameters (`librosa.power_to_db` defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DbConfig {
+    /// The power that corresponds to 0 dB (`ref` in librosa).
+    pub reference: f32,
+    /// Smaller powers are raised to this value before taking the logarithm.
+    pub amin: f32,
+    /// Limits the output to this many decibels below the peak; `None` means no limit.
+    pub top_db: Option<f32>,
+}
+
+impl Default for DbConfig {
+    fn default() -> Self {
+        Self {
+            reference: 1.0,
+            amin: 1e-10,
+            top_db: Some(80.0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +102,13 @@ mod tests {
         assert_eq!(c.fmax, None);
         assert_eq!(c.formula, MelFormula::Slaney);
         assert_eq!(c.norm, MelNorm::Slaney);
+    }
+
+    #[test]
+    fn test_db_defaults() {
+        let c = DbConfig::default();
+        assert_eq!(c.reference, 1.0);
+        assert_eq!(c.amin, 1e-10);
+        assert_eq!(c.top_db, Some(80.0));
     }
 }

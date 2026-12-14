@@ -1,5 +1,6 @@
 //! Device layer: every function keeps its data on the CubeCL device.
 
+mod db;
 mod length;
 mod mel;
 mod spectrogram;
@@ -7,6 +8,7 @@ mod stft;
 mod tensor;
 mod window;
 
+pub use db::power_to_db;
 pub use length::fix_length;
 pub use mel::{mel_filterbank, mel_frequencies};
 pub use spectrogram::{MelSpectrogram, apply_filterbank, melspectrogram, power_spectrogram};
