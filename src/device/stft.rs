@@ -6,7 +6,7 @@ use super::{
     length::pad_center,
 };
 use crate::{
-    config::StftConfig,
+    config::{PadMode, StftConfig},
     util::{cube_2d_count_and_dims, cube_count_and_dim_1d},
 };
 
@@ -17,9 +17,15 @@ pub struct StftOutput<F> {
     pub imag: DeviceTensor<F>,
 }
 
-/// Reflect-pads every row of a `[batch, samples]` buffer by `pad` on both sides.
+/// Pads every row of a `[batch, samples]` buffer by `pad` on both sides.
 #[cube(launch_unchecked)]
-fn pad_reflect_kernel<F: Float>(input: &[F], output: &mut [F], samples: u32, pad: u32) {
+fn pad_kernel<F: Float>(
+    input: &[F],
+    output: &mut [F],
+    samples: u32,
+    pad: u32,
+    #[comptime] mode: PadMode,
+) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
@@ -29,15 +35,26 @@ fn pad_reflect_kernel<F: Float>(input: &[F], output: &mut [F], samples: u32, pad
     let row = ABSOLUTE_POS / padded;
     let j = ABSOLUTE_POS % padded;
 
-    // Mirror around the first and last sample, without repeating them.
-    let src = if j < pad {
-        pad - j
-    } else if j < pad + samples {
-        j - pad
+    if j >= pad && j < pad + samples {
+        output[ABSOLUTE_POS] = input[row * samples + j - pad];
     } else {
-        2 * (samples - 1) - (j - pad)
-    };
-    output[ABSOLUTE_POS] = input[row * samples + src];
+        match mode {
+            PadMode::Constant => output[ABSOLUTE_POS] = F::new(0.0_f32),
+            PadMode::Reflect => {
+                // Mirror around the first and last sample, without repeating them.
+                let src = if j < pad {
+                    pad - j
+                } else {
+                    2 * (samples - 1) - (j - pad)
+                };
+                output[ABSOLUTE_POS] = input[row * samples + src];
+            }
+            PadMode::Edge => {
+                let src = if j < pad { 0usize } else { samples - 1 };
+                output[ABSOLUTE_POS] = input[row * samples + src];
+            }
+        }
+    }
 }
 
 /// One unit per (frequency, frame, batch) computes a windowed DFT bin. Slow, but works for any
@@ -83,7 +100,8 @@ fn dft_stft_kernel<F: Float>(
 ///
 /// `signals` is `[batch, samples]` (or `[samples]` for a single signal) and `window` is
 /// `[win_length]` (`[n_fft]` by default). Returns real and imaginary parts, each
-/// `[batch, n_freqs, n_frames]`, matching `torch.stft` with `pad_mode="reflect"`.
+/// `[batch, n_freqs, n_frames]`, like `librosa.stft`. Use
+/// [`PadMode::Reflect`] for the results of `torch.stft`.
 ///
 /// Even `n_fft` whose half is a product of 2, 3 and 5 (such as 400, 512 or 2048) use an FFT, as
 /// long as a frame fits in the GPU's workgroup memory (`n_fft` up to at least 4096). Other sizes
@@ -155,6 +173,7 @@ impl<F: Float + CubeElement> PreparedStft<F> {
             hop_length,
             center,
             onesided,
+            pad_mode,
             ..
         } = self.config;
         let (batch, samples) = match *signals.shape() {
@@ -164,13 +183,14 @@ impl<F: Float + CubeElement> PreparedStft<F> {
         };
         let client = signals.client();
 
+        assert!(samples > 0, "device::stft: signals must not be empty");
         let padded = if center {
             let pad = n_fft / 2;
             assert!(
-                samples > pad,
+                samples > pad || pad_mode != PadMode::Reflect,
                 "device::stft: signal too short for reflect padding ({samples} samples, need > {pad})"
             );
-            pad_reflect(signals, batch, samples, pad)
+            pad_signals(signals, batch, samples, pad, pad_mode)
         } else {
             assert!(
                 samples >= n_fft,
@@ -241,11 +261,12 @@ impl<F: Float + CubeElement> PreparedStft<F> {
     }
 }
 
-fn pad_reflect<F: Float + CubeElement>(
+fn pad_signals<F: Float + CubeElement>(
     signals: &DeviceTensor<F>,
     batch: usize,
     samples: usize,
     pad: usize,
+    mode: PadMode,
 ) -> DeviceTensor<F> {
     let client = signals.client();
     let padded = DeviceTensor::<F>::empty(client, [batch, samples + 2 * pad]);
@@ -254,7 +275,7 @@ fn pad_reflect<F: Float + CubeElement>(
     }
     let (count, dim) = cube_count_and_dim_1d(padded.len());
     unsafe {
-        pad_reflect_kernel::launch_unchecked::<F>(
+        pad_kernel::launch_unchecked::<F>(
             client,
             count,
             dim,
@@ -262,6 +283,7 @@ fn pad_reflect<F: Float + CubeElement>(
             padded.buffer_arg(),
             samples as u32,
             pad as u32,
+            mode,
         );
     }
     padded
@@ -301,6 +323,7 @@ mod tests {
         let config = StftConfig {
             n_fft: 256,
             hop_length: 64,
+            pad_mode: PadMode::Reflect,
             ..Default::default()
         };
 
@@ -329,7 +352,10 @@ mod tests {
                 (2.0 * core::f32::consts::PI * (100.0 + 2000.0 * t) * t).sin()
             })
             .collect();
-        let config = StftConfig::default();
+        let config = StftConfig {
+            pad_mode: PadMode::Reflect,
+            ..Default::default()
+        };
         let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
         let window = hann_window::<f32>(&client, config.n_fft);
 
@@ -415,6 +441,7 @@ mod tests {
             hop_length: hop,
             center: true,
             onesided,
+            pad_mode: PadMode::Reflect,
             ..Default::default()
         };
 
@@ -537,6 +564,7 @@ mod tests {
             n_fft,
             win_length: Some(win_length),
             hop_length: n_fft / 4,
+            pad_mode: PadMode::Reflect,
             ..Default::default()
         }
     }
@@ -591,5 +619,82 @@ mod tests {
     #[should_panic(expected = "device::stft: win_length must be in 1..=n_fft")]
     fn test_rejects_win_length_above_n_fft() {
         stft_with_win_length(513);
+    }
+
+    #[test]
+    fn test_pad_modes_match_numpy() {
+        // numpy.fft.rfft of the windowed frames of numpy.pad(x, 4, mode=...), bin 1 of frames 0
+        // and 5. librosa 1.0.1 gives the same, except for the last frame with "reflect": it cuts
+        // the signal before padding and reflects too few samples. torch.stft agrees with NumPy.
+        let cases = [
+            (
+                PadMode::Constant,
+                [(0.1444129, 0.4340018), (0.1719399, 0.2320596)],
+            ),
+            (PadMode::Reflect, [(-0.1111741, 0.0), (0.3216796, 0.36608)]),
+            (
+                PadMode::Edge,
+                [(0.3444129, 0.9168445), (0.5935454, -0.1072223)],
+            ),
+        ];
+        let client = test_client();
+        let signals = DeviceTensor::from_slice(&client, &noise(20, 0), [1, 20]);
+        let window = hann_window::<f32>(&client, 8);
+        for (pad_mode, expected) in cases {
+            let config = StftConfig {
+                n_fft: 8,
+                hop_length: 4,
+                pad_mode,
+                ..Default::default()
+            };
+            let out = stft(&signals, &window, &config);
+            assert_eq!(out.real.shape(), &[1, 5, 6]);
+            let (real, imag) = (out.real.to_vec(), out.imag.to_vec());
+            for (frame, (re, im)) in [0, 5].into_iter().zip(expected) {
+                let actual = [real[6 + frame], imag[6 + frame]];
+                assert_close(&actual, &[re, im], 1e-5);
+            }
+        }
+    }
+
+    fn stft_of_samples(samples: &[f32], pad_mode: PadMode) -> StftOutput<f32> {
+        let client = test_client();
+        let config = StftConfig {
+            n_fft: 8,
+            hop_length: 4,
+            pad_mode,
+            ..Default::default()
+        };
+        let signals = DeviceTensor::from_slice(&client, samples, [1, samples.len()]);
+        stft(&signals, &hann_window::<f32>(&client, 8), &config)
+    }
+
+    #[test]
+    fn test_short_signal() {
+        let client = test_client();
+        let window = hann_window::<f32>(&client, 8).to_vec();
+        let cases = [
+            (PadMode::Constant, [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 0.0]),
+            (PadMode::Edge, [1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0, 3.0]),
+        ];
+        for (pad_mode, padded) in cases {
+            let out = stft_of_samples(&[1.0, 2.0, 3.0], pad_mode);
+            assert_eq!(out.real.shape(), &[1, 5, 1]);
+            let (real, imag, _) = reference_stft(&padded, &window, 8, 4, false, true);
+            assert_close(&out.real.to_vec(), &real, 1e-5);
+            assert_close(&out.imag.to_vec(), &imag, 1e-5);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "signal too short for reflect padding")]
+    fn test_short_signal_reflect_panics() {
+        stft_of_samples(&[1.0, 2.0, 3.0], PadMode::Reflect);
+    }
+
+    #[test]
+    #[should_panic(expected = "device::stft: signals must not be empty")]
+    fn test_empty_signal_panics() {
+        stft_of_samples(&[], PadMode::Constant);
     }
 }

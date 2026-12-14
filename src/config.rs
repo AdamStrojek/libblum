@@ -1,5 +1,7 @@
 //! Configuration with librosa defaults.
 
+use cubecl::prelude::*;
+
 pub use crate::convert::MelFormula;
 
 /// Window functions, all periodic (`scipy.signal.get_window` with `fftbins=True`).
@@ -9,6 +11,19 @@ pub enum Window {
     Hann,
     Hamming,
     Blackman,
+}
+
+/// How a centred STFT continues the signal past its ends.
+#[derive_cube_comptime]
+#[derive(Default)]
+pub enum PadMode {
+    /// Zeros, the default of librosa.
+    #[default]
+    Constant,
+    /// The signal mirrored around its first and last sample, the default of `torch.stft`.
+    Reflect,
+    /// The first and last sample repeated.
+    Edge,
 }
 
 /// Short-time Fourier transform parameters (`librosa.stft` defaults).
@@ -22,8 +37,10 @@ pub struct StftConfig {
     /// window's samples instead.
     pub window: Window,
     pub hop_length: usize,
-    /// Reflect-pad `n_fft / 2` samples on both sides so frames are centred.
+    /// Pad `n_fft / 2` samples on both sides so frames are centred.
     pub center: bool,
+    /// How to pad if `center` is set.
+    pub pad_mode: PadMode,
     /// Return only the `1 + n_fft / 2` non-negative frequencies.
     pub onesided: bool,
 }
@@ -36,6 +53,7 @@ impl Default for StftConfig {
             window: Window::Hann,
             hop_length: 512,
             center: true,
+            pad_mode: PadMode::Constant,
             onesided: true,
         }
     }
@@ -135,6 +153,7 @@ mod tests {
         assert_eq!(c.window, Window::Hann);
         assert_eq!(c.hop_length, 512);
         assert!(c.center);
+        assert_eq!(c.pad_mode, PadMode::Constant);
         assert!(c.onesided);
     }
 

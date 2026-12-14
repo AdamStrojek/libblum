@@ -1,11 +1,12 @@
 use cubecl::prelude::*;
 
 use crate::{
-    config::StftConfig,
+    config::{PadMode, StftConfig},
     device::{self, DeviceTensor},
 };
 
-/// Short-time Fourier transform of one signal, read back to the host.
+/// Short-time Fourier transform of one signal, read back to the host. Like `torch.stft`, it
+/// reflects the signal at its ends if `centered`.
 ///
 /// Returns `(real, imag, [n_freqs, n_frames])` in row-major order. See [`device::stft`] for the
 /// batched device version.
@@ -41,6 +42,7 @@ pub fn stft<F: Float + CubeElement>(
         n_fft,
         hop_length,
         center: centered,
+        pad_mode: PadMode::Reflect,
         onesided: one_sided,
         ..Default::default()
     };

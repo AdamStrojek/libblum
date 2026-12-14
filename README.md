@@ -205,8 +205,10 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
 - **Window.** `StftConfig::window` is `Window::Hann` (the default), `Hamming` or `Blackman`. All are
   periodic, like `torch.hann_window` and `scipy.signal.get_window(..., fftbins=True)`. The device
   `stft` takes the samples of any window, for example from `device::window`.
-- **Padding.** `stft(centered = true)` reflect-pads `n_fft / 2` samples on each side, like
-  `torch.stft(center=True, pad_mode="reflect")`.
+- **Padding.** With `center` set, `StftConfig::pad_mode` decides what surrounds the signal:
+  `PadMode::Constant` (zeros, the default, as in librosa), `Reflect` (as in `torch.stft` and
+  librosa before 0.9) or `Edge` (the first and last sample repeated). The host `stft` always
+  reflects.
 - **Window length.** `StftConfig::win_length` sets a window shorter than `n_fft`; it is centred in
   the frame and surrounded by zeros, as in librosa. The default is `n_fft`. The host `stft` takes
   windows of exactly `n_fft` samples.

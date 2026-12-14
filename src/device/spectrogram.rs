@@ -178,7 +178,7 @@ pub fn melspectrogram<F: Float + CubeElement>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Window;
+    use crate::config::{PadMode, Window};
     use crate::{
         device::{hann_window, mel_filterbank, stft},
         test_utils::{assert_close, reference_stft, test_client},
@@ -249,6 +249,7 @@ mod tests {
         let stft_config = StftConfig {
             n_fft: 512,
             hop_length: 128,
+            pad_mode: PadMode::Reflect,
             ..Default::default()
         };
         let mel_config = MelConfig {
