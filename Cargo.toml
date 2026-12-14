@@ -34,7 +34,13 @@ burn-ir = { version = "0.22.1", optional = true }
 cubecl = { version = "0.11.4", default-features = false, features = ["wgpu-msl"] }
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false }
 pollster = "0.4"
+rustfft = "6.4"
+
+[[bench]]
+name = "stft"
+harness = false
 
 [[example]]
 name = "burn_melspectrogram"

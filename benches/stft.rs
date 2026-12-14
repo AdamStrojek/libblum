@@ -1,0 +1,155 @@
+//! STFT and log-mel on the GPU, and the same STFT on one CPU thread with `rustfft`.
+//!
+//! Every input is 30 seconds of audio. Run with `cargo bench --bench stft`.
+
+use std::{f32::consts::PI, hint::black_box};
+
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use cubecl::prelude::Client;
+use libblum::{
+    config::{DbConfig, MelConfig, StftConfig},
+    device::{DeviceTensor, MelSpectrogram, hann_window, power_to_db, stft},
+};
+use rustfft::{FftPlanner, num_complex::Complex};
+
+const SECONDS: usize = 30;
+
+struct Case {
+    sample_rate: usize,
+    n_fft: usize,
+    hop_length: usize,
+    n_mels: usize,
+}
+
+const CASES: [Case; 3] = [
+    Case {
+        sample_rate: 16_000,
+        n_fft: 400,
+        hop_length: 160,
+        n_mels: 80,
+    },
+    Case {
+        sample_rate: 16_000,
+        n_fft: 512,
+        hop_length: 160,
+        n_mels: 80,
+    },
+    Case {
+        sample_rate: 22_050,
+        n_fft: 2048,
+        hop_length: 512,
+        n_mels: 128,
+    },
+];
+
+impl Case {
+    fn signal(&self) -> Vec<f32> {
+        (0..self.sample_rate * SECONDS)
+            .map(|i| {
+                let t = i as f32 / self.sample_rate as f32;
+                (2.0 * PI * 440.0 * t).sin() + 0.1 * ((i * 7919) % 1009) as f32 / 1009.0
+            })
+            .collect()
+    }
+
+    fn stft_config(&self) -> StftConfig {
+        StftConfig {
+            n_fft: self.n_fft,
+            hop_length: self.hop_length,
+            ..Default::default()
+        }
+    }
+
+    fn id(&self) -> BenchmarkId {
+        BenchmarkId::from_parameter(self.n_fft)
+    }
+}
+
+fn wait(client: &Client) {
+    pollster::block_on(client.sync()).expect("GPU work failed");
+}
+
+fn gpu(c: &mut Criterion) {
+    let client = cubecl::Device::Wgpu(Default::default()).client();
+
+    let mut group = c.benchmark_group("gpu_stft");
+    for case in &CASES {
+        let signal = case.signal();
+        let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
+        let window = hann_window::<f32>(&client, case.n_fft);
+        let config = case.stft_config();
+        group.bench_function(case.id(), |b| {
+            b.iter(|| {
+                let out = stft(&signals, &window, &config);
+                wait(&client);
+                out
+            })
+        });
+    }
+    group.finish();
+
+    let mut group = c.benchmark_group("gpu_log_mel");
+    for case in &CASES {
+        let signal = case.signal();
+        let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
+        let mel_config = MelConfig {
+            sample_rate: case.sample_rate as f32,
+            n_mels: case.n_mels,
+            ..Default::default()
+        };
+        let mel = MelSpectrogram::<f32>::new(&client, &case.stft_config(), &mel_config);
+        let db = DbConfig::default();
+        group.bench_function(case.id(), |b| {
+            b.iter(|| {
+                let out = power_to_db(&mel.compute(&signals), &db);
+                wait(&client);
+                out
+            })
+        });
+    }
+    group.finish();
+}
+
+fn cpu(c: &mut Criterion) {
+    let mut group = c.benchmark_group("cpu_rustfft_stft");
+    for case in &CASES {
+        let signal = case.signal();
+        let n_fft = case.n_fft;
+        let window: Vec<f32> = (0..n_fft)
+            .map(|i| (PI * i as f32 / n_fft as f32).sin().powi(2))
+            .collect();
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(n_fft);
+        let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+        let mut frame = vec![Complex::default(); n_fft];
+
+        group.bench_function(case.id(), |b| {
+            b.iter(|| {
+                let pad = n_fft / 2;
+                let padded: Vec<f32> = signal[1..=pad]
+                    .iter()
+                    .rev()
+                    .chain(&signal)
+                    .chain(
+                        signal[signal.len() - pad - 1..signal.len() - 1]
+                            .iter()
+                            .rev(),
+                    )
+                    .copied()
+                    .collect();
+                let mut spectrum = Vec::new();
+                for samples in padded.windows(n_fft).step_by(case.hop_length) {
+                    for ((z, x), w) in frame.iter_mut().zip(samples).zip(&window) {
+                        *z = Complex::new(x * w, 0.0);
+                    }
+                    fft.process_with_scratch(&mut frame, &mut scratch);
+                    spectrum.extend_from_slice(&frame[..n_fft / 2 + 1]);
+                }
+                black_box(spectrum)
+            })
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, gpu, cpu);
+criterion_main!(benches);
