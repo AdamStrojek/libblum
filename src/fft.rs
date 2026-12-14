@@ -1,4 +1,8 @@
-use crate::util::cube_count_and_dim_1d;
+use crate::{
+    config::StftConfig,
+    device::{DeviceTensor, PreparedStft, StftOutput},
+    util::cube_count_and_dim_1d,
+};
 use cubecl::prelude::*;
 
 // #[cube] code cannot use iterator adaptors, so indexed loops are required.
@@ -33,11 +37,35 @@ fn fft_kernel<F: Float>(input: &[F], output_real: &mut [F], output_imag: &mut [F
     output_imag[ABSOLUTE_POS] = F::cast_from(imag); // Imaginary part
 }
 
+/// The STFT of a single frame with a window of ones; `None` if the FFT does not support the size.
+fn fast_fft(client: &Client, input: &[f32]) -> Option<StftOutput<f32>> {
+    let n = input.len();
+    let config = StftConfig {
+        n_fft: n,
+        hop_length: 1,
+        center: false,
+        onesided: false,
+    };
+    let window = DeviceTensor::from_slice(client, &vec![1.0; n], [n]);
+    let stft = PreparedStft::new(&window, &config);
+    stft.uses_fft()
+        .then(|| stft.compute(&DeviceTensor::from_slice(client, input, [n])))
+}
+
+/// Discrete Fourier transform of a real signal: the real and imaginary parts of all `n`
+/// frequencies (like `numpy.fft.fft`).
+///
+/// Fast for the sizes listed at [`device::stft`](crate::device::stft); other sizes are computed
+/// directly, which is much slower.
 pub fn fft(client: &Client, input: &[f32]) -> (Box<[f32]>, Box<[f32]>) {
     let n = input.len();
     if n == 0 {
         return (Box::default(), Box::default());
     }
+    if let Some(spectrum) = fast_fft(client, input) {
+        return (spectrum.real.to_vec().into(), spectrum.imag.to_vec().into());
+    }
+
     let size = size_of_val(input);
 
     let input_handle = client.create_from_slice(f32::as_bytes(input));
@@ -79,10 +107,8 @@ mod tests {
         assert_close(&imag, &[0.0, 2.0, 0.0, -2.0], 1e-4);
     }
 
-    #[test]
-    fn test_fft_large_matches_reference() {
-        // Large n: the angle must not be computed from the raw f32 product k * n.
-        let n = 8192;
+    /// Compares with an f64 DFT; `tolerance` is relative to the largest reference value.
+    fn assert_matches_reference(n: usize, tolerance: f32) {
         let input: Vec<f32> = (0..n).map(|i| ((i * 7) % 13) as f32 - 6.0).collect();
         let (real, imag) = fft(&test_client(), &input);
 
@@ -98,11 +124,31 @@ mod tests {
             ref_real[f] = re as f32;
             ref_imag[f] = im as f32;
         }
-        let scale = ref_real
+        let peak = ref_real
             .iter()
             .chain(&ref_imag)
             .fold(0.0f32, |m, v| m.max(v.abs()));
-        assert_close(&real, &ref_real, 1e-5 * scale);
-        assert_close(&imag, &ref_imag, 1e-5 * scale);
+        assert_close(&real, &ref_real, tolerance * peak);
+        assert_close(&imag, &ref_imag, tolerance * peak);
+    }
+
+    #[test]
+    fn test_fft_large_matches_reference() {
+        // Large n: the angle must not be computed from the raw f32 product k * n.
+        assert_matches_reference(8192, 1e-5);
+    }
+
+    #[test]
+    fn test_fft_matches_reference_tightly() {
+        for n in [400, 4096] {
+            assert_matches_reference(n, 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_fft_unsupported_sizes() {
+        for n in [1, 2, 7, 441] {
+            assert_matches_reference(n, 1e-5);
+        }
     }
 }

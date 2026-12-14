@@ -128,6 +128,11 @@ impl<F: Float + CubeElement> PreparedStft<F> {
         }
     }
 
+    /// Whether `n_fft` is computed with the FFT instead of the slow DFT.
+    pub fn uses_fft(&self) -> bool {
+        self.fft.is_some()
+    }
+
     pub fn window(&self) -> &DeviceTensor<F> {
         &self.window
     }
@@ -482,9 +487,7 @@ mod tests {
                 n_fft,
                 ..Default::default()
             };
-            PreparedStft::new(&hann_window::<f32>(&client, n_fft), &config)
-                .fft
-                .is_some()
+            PreparedStft::new(&hann_window::<f32>(&client, n_fft), &config).uses_fft()
         };
         assert!(uses_fft(400));
         assert!(!uses_fft(441));

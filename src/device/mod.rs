@@ -13,6 +13,7 @@ pub use db::power_to_db;
 pub use length::fix_length;
 pub use mel::{mel_filterbank, mel_frequencies};
 pub use spectrogram::{MelSpectrogram, apply_filterbank, melspectrogram, power_spectrogram};
+pub(crate) use stft::PreparedStft;
 pub use stft::{StftOutput, stft};
 pub use tensor::DeviceTensor;
 pub use window::hann_window;
