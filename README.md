@@ -170,13 +170,56 @@ fn main() {
 }
 ```
 
-`libblum::burn` also has `stft`, `melspectrogram`, `power_spectrogram`, `magnitude_spectrogram`,
-`amplitude_to_db`, `mfcc` and `fix_length` as plain functions.
+`libblum::burn` also has `stft`, `istft`, `melspectrogram`, `power_spectrogram`,
+`magnitude_spectrogram`, `amplitude_to_db`, `mfcc` and `fix_length` as plain functions.
 
 Run it with `cargo run --example burn_melspectrogram --features burn`. Only `f32` tensors are
 supported; the input may be non-contiguous. Tensors on an autodiff device are accepted and the
 output stays on that device, but feature extraction is not differentiable (no gradient flows
 back to the signal).
+
+An edited STFT can be turned back into sound with `istft`, for example to remove high frequencies:
+
+```rust
+use burn_tensor::{Device, Tensor, TensorData};
+use libblum::burn::{StftConfig, istft, stft};
+
+fn main() {
+    let device = Device::default();
+
+    // One second at 16 kHz: a 440 Hz tone with a 5 kHz whistle on top.
+    let samples = 16_000;
+    let tone = |freq: f32, i: usize| (2.0 * std::f32::consts::PI * freq * i as f32 / 16e3).sin();
+    let data: Vec<f32> = (0..samples)
+        .map(|i| tone(440.0, i) + 0.5 * tone(5_000.0, i))
+        .collect();
+    let signal = Tensor::<2>::from_data(TensorData::new(data, [1, samples]), &device);
+
+    // Remove everything above 2 kHz. The data stays on the GPU the whole time.
+    let config = StftConfig {
+        n_fft: 512,
+        hop_length: 128,
+        ..Default::default()
+    };
+    let (real, imag) = stft(signal, &config); // [1, 257, 126] each
+    let keep = 2_000 * config.n_fft / 16_000;
+    let low_pass = |part: Tensor<3>| {
+        let [batch, freqs, frames] = part.dims();
+        let zeros = Tensor::zeros([batch, freqs - keep, frames], &device);
+        Tensor::cat(vec![part.slice([0..batch, 0..keep, 0..frames]), zeros], 1)
+    };
+    let filtered = istft(low_pass(real), low_pass(imag), &config, Some(samples));
+    assert_eq!(filtered.dims(), [1, samples]);
+
+    // Only the 440 Hz tone is left (away from the ends of the signal).
+    let filtered: Vec<f32> = filtered.into_data().try_to_vec::<f32>().unwrap();
+    for (i, sample) in filtered.iter().enumerate().take(15_000).skip(1_000) {
+        assert!((sample - tone(440.0, i)).abs() < 1e-2);
+    }
+}
+```
+
+Run it with `cargo run --example burn_low_pass --features burn`.
 
 ## Web (WebGPU)
 
@@ -207,6 +250,7 @@ burn tensors, except where noted.
 | librosa 1.0 | libblum | Remaining differences |
 |---|---|---|
 | `stft` | `device::stft`, `StftConfig` | real and imaginary parts are separate; windows: Hann, Hamming, Blackman or your own samples (device layer); padding: constant, reflect, edge |
+| `istft` | `device::istft` | without `length`, the end of a signal that does not fill a whole hop is lost, as in librosa; pass `length` to keep it |
 | `feature.melspectrogram` | `device::melspectrogram`, `MelSpectrogram` | power 2 only |
 | `filters.mel` | `device::mel_filterbank` (device only) | `norm` is Slaney or none |
 | `power_to_db`, `amplitude_to_db` | `device::power_to_db`, `device::amplitude_to_db`, `DbConfig` | `ref` is a number or the peak |
@@ -265,6 +309,7 @@ when that frame ends exactly at the end of the padded signal. libblum agrees wit
   you add to a pipeline whose input and output stay on the GPU.
 - **Host to host:** one call at a time, including the upload of the samples and reading the result
   back. For a single STFT of data in host memory, the GPU gives little or no advantage over the CPU.
+- **Inverse STFT,** data on the GPU: 0.31, 0.36 and 0.59 ms for the three sizes.
 - **`rustfft`:** a complex FFT of every frame on one CPU thread, data in host memory.
 
 The first call is slower, because kernels are compiled on first use. Measure on your machine with:

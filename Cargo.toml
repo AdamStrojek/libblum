@@ -46,6 +46,10 @@ harness = false
 name = "burn_melspectrogram"
 required-features = ["burn"]
 
+[[example]]
+name = "burn_low_pass"
+required-features = ["burn"]
+
 # On the web, randomness (used inside CubeCL) comes from the browser's crypto API.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }

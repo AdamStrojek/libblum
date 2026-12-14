@@ -18,6 +18,22 @@ pub fn stft(signals: Tensor<2>, config: &StftConfig) -> (Tensor<3>, Tensor<3>) {
     (from_device(out.real, &ctx), from_device(out.imag, &ctx))
 }
 
+/// Inverse STFT: `[batch, n_freqs, n_frames]` → `[batch, samples]`. `config` must be the one used
+/// for [`stft`]. Pass the number of samples of the original signal as `length` to get all of it
+/// back; see [`device::istft`].
+pub fn istft(
+    real: Tensor<3>,
+    imag: Tensor<3>,
+    config: &StftConfig,
+    length: Option<usize>,
+) -> Tensor<2> {
+    let (real, ctx) = into_device(real);
+    let (imag, _) = into_device(imag);
+    let window = device::window::<f32>(real.client(), config.window, config.window_len());
+    let spectrum = device::StftOutput { real, imag };
+    from_device(device::istft(&spectrum, &window, config, length), &ctx)
+}
+
 /// Power spectrogram `re² + im²`. `signals` is `[batch, samples]`; returns
 /// `[batch, n_freqs, n_frames]`.
 pub fn power_spectrogram(signals: Tensor<2>, config: &StftConfig) -> Tensor<3> {
@@ -339,5 +355,32 @@ mod tests {
             &MfccConfig::default(),
         );
         assert_eq!(read(out), expected.to_vec());
+    }
+
+    #[test]
+    fn test_istft_round_trip() {
+        let data = signals(2, 4000);
+        let tensor =
+            Tensor::<2>::from_data(TensorData::new(data.clone(), [2, 4000]), &Device::default());
+        let config = StftConfig {
+            window: Window::Hamming,
+            win_length: Some(400),
+            ..stft_config()
+        };
+        let (real, imag) = stft(tensor, &config);
+        let out = istft(real, imag, &config, Some(4000));
+        assert_eq!(out.dims(), [2, 4000]);
+        crate::test_utils::assert_close(&read(out), &data, 2e-6);
+    }
+
+    #[test]
+    fn test_istft_after_burn_ops() {
+        let data = signals(1, 4000);
+        let tensor =
+            Tensor::<2>::from_data(TensorData::new(data.clone(), [1, 4000]), &Device::default());
+        let (real, imag) = stft(tensor, &stft_config());
+        let out = istft(real * 0.5, imag * 0.5, &stft_config(), Some(4000));
+        let expected: Vec<f32> = data.iter().map(|x| 0.5 * x).collect();
+        crate::test_utils::assert_close(&read(out), &expected, 2e-6);
     }
 }

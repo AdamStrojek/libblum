@@ -3,7 +3,10 @@
 use cubecl::wgpu::{RuntimeOptions, WebGpu, WgpuDevice, init_setup_async};
 use libblum::{
     config::{DbConfig, DbReference, MelConfig, MfccConfig, PadMode, StftConfig},
-    device::{DeviceTensor, MelSpectrogram, amplitude_to_db, fix_length, hann_window, mfcc, stft},
+    device::{
+        DeviceTensor, MelSpectrogram, StftOutput, amplitude_to_db, fix_length, hann_window, istft,
+        mfcc, stft,
+    },
 };
 use wasm_bindgen::prelude::*;
 
@@ -91,12 +94,18 @@ async fn parity_error(client: &cubecl::prelude::Client) -> f32 {
         vec![-41.7193, -41.0122, -44.1942, -2.6155, 0.8846, 2.7789],
     ));
 
+    max_difference(&pairs)
+}
+
+/// Largest difference between pairs of actual and expected values; infinite if a length differs or
+/// a value is NaN.
+fn max_difference(pairs: &[(Vec<f32>, Vec<f32>)]) -> f32 {
     let mut error = 0.0f32;
     for (actual, expected) in pairs {
         if actual.len() != expected.len() {
             return f32::INFINITY;
         }
-        for (a, e) in actual.iter().zip(&expected) {
+        for (a, e) in actual.iter().zip(expected) {
             let difference = (a - e).abs();
             // NaN must not pass.
             error = if difference.is_nan() {
@@ -107,6 +116,54 @@ async fn parity_error(client: &cubecl::prelude::Client) -> f32 {
         }
     }
     error
+}
+
+/// Largest error of STFT round trips, and of a modified spectrum against librosa.
+async fn istft_error(client: &cubecl::prelude::Client) -> f32 {
+    let mut pairs: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
+
+    let samples = 10_001;
+    let noise: Vec<f32> = (0..samples)
+        .map(|i| ((i * 7919) % 1009) as f32 / 1009.0 - 0.5)
+        .collect();
+    let signals = DeviceTensor::from_slice(client, &noise, [1, samples]);
+    // 441 has no FFT and uses the direct transform.
+    for (n_fft, hop_length) in [(400, 160), (2048, 512), (441, 110)] {
+        let config = StftConfig {
+            n_fft,
+            hop_length,
+            ..Default::default()
+        };
+        let window = hann_window::<f32>(client, n_fft);
+        let spectrum = stft(&signals, &window, &config);
+        let out = istft(&spectrum, &window, &config, Some(samples));
+        pairs.push((out.to_vec_async().await, noise.clone()));
+    }
+
+    // librosa.istft(S, n_fft=8, hop_length=4)
+    let part = |a: usize, b: usize| {
+        let data: Vec<f32> = (0..20)
+            .map(|i| ((a * (i / 4) + b * (i % 4)) % 7) as f32 - 3.0)
+            .collect();
+        DeviceTensor::from_slice(client, &data, [1, 5, 4])
+    };
+    let spectrum = StftOutput {
+        real: part(5, 3),
+        imag: part(3, 5),
+    };
+    let config = StftConfig {
+        n_fft: 8,
+        hop_length: 4,
+        ..Default::default()
+    };
+    let out = istft(&spectrum, &hann_window::<f32>(client, 8), &config, None);
+    let expected = vec![
+        0.0, -2.668401, -0.875, 2.139806, 0.875, -0.505922, 0.0, -2.155838, 0.875, 0.660744, 0.0,
+        -0.022673,
+    ];
+    pairs.push((out.to_vec_async().await, expected));
+
+    max_difference(&pairs)
 }
 
 /// Returns a one-line report starting with `OK` or `FAIL`.
@@ -141,6 +198,7 @@ pub async fn run() -> String {
     }
 
     let parity_err = parity_error(&client).await;
+    let istft_err = istft_error(&client).await;
 
     // Mel spectrogram with librosa defaults on a loud and a quiet 1-second 440 Hz tone.
     let samples = 22_050;
@@ -203,6 +261,7 @@ pub async fn run() -> String {
     let ok = stft_err < 1e-2
         && fft_err < 1e-5
         && parity_err < 1e-3
+        && istft_err < 1e-4
         && shape == [2, 128, 44]
         && finite
         && max > 0.0
@@ -211,7 +270,7 @@ pub async fn run() -> String {
         && db_values.len() == values.len()
         && db_err < 1e-2;
     format!(
-        "{} stft_err={stft_err:e} fft_err={fft_err:e} parity_err={parity_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
+        "{} stft_err={stft_err:e} fft_err={fft_err:e} parity_err={parity_err:e} istft_err={istft_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
         if ok { "OK" } else { "FAIL" }
     )
 }

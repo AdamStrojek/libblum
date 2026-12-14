@@ -1,4 +1,4 @@
-//! STFT and log-mel on the GPU, and the same STFT on one CPU thread with `rustfft`.
+//! STFT, inverse STFT and log-mel on the GPU, and the same STFT on one CPU thread with `rustfft`.
 //!
 //! Every input is 30 seconds of audio. Run with `cargo bench --bench stft`.
 
@@ -12,7 +12,7 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use cubecl::prelude::Client;
 use libblum::{
     config::{DbConfig, MelConfig, PadMode, StftConfig},
-    device::{DeviceTensor, MelSpectrogram, hann_window, power_to_db, stft},
+    device::{DeviceTensor, MelSpectrogram, hann_window, istft, power_to_db, stft},
 };
 use rustfft::{FftPlanner, num_complex::Complex};
 
@@ -107,6 +107,23 @@ fn gpu(c: &mut Criterion) {
         let config = case.stft_config();
         group.bench_function(case.id(), |b| {
             b.iter_custom(|iters| time_gpu(&client, iters, || stft(&signals, &window, &config)))
+        });
+    }
+    group.finish();
+
+    let mut group = c.benchmark_group("gpu_istft");
+    for case in &CASES {
+        let signal = case.signal();
+        let signals = DeviceTensor::from_slice(&client, &signal, [1, signal.len()]);
+        let window = hann_window::<f32>(&client, case.n_fft);
+        let config = case.stft_config();
+        let spectrum = stft(&signals, &window, &config);
+        group.bench_function(case.id(), |b| {
+            b.iter_custom(|iters| {
+                time_gpu(&client, iters, || {
+                    istft(&spectrum, &window, &config, Some(signal.len()))
+                })
+            })
         });
     }
     group.finish();
