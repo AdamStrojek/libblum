@@ -3,9 +3,9 @@
 
 mod bridge;
 
-use burn_tensor::Tensor;
+use burn_tensor::{Device, Tensor};
 
-pub use crate::config::{MelConfig, MelNorm, StftConfig};
+pub use crate::config::{DbConfig, MelConfig, MelNorm, StftConfig};
 use crate::device;
 use bridge::{from_device, into_device};
 
@@ -20,16 +20,56 @@ pub fn stft(signals: Tensor<2>, config: &StftConfig) -> (Tensor<3>, Tensor<3>) {
 
 /// Mel spectrogram (Hann window, power 2). `signals` is `[batch, samples]`; returns
 /// `[batch, n_mels, n_frames]`.
+///
+/// Builds the window and filterbank on every call; use [`MelSpectrogram`] to reuse them.
 pub fn melspectrogram(signals: Tensor<2>, stft: &StftConfig, mel: &MelConfig) -> Tensor<3> {
     let (input, ctx) = into_device(signals);
     from_device(device::melspectrogram(&input, stft, mel), &ctx)
+}
+
+/// A mel spectrogram with its Hann window and filterbank prepared once, for repeated use on
+/// one device.
+#[derive(Clone, Debug)]
+pub struct MelSpectrogram {
+    inner: device::MelSpectrogram<f32>,
+}
+
+impl MelSpectrogram {
+    pub fn new(device: &Device, stft: &StftConfig, mel: &MelConfig) -> Self {
+        // A burn device does not expose its CubeCL client, but a tensor on it does.
+        let (probe, _) = into_device(Tensor::<1>::zeros([1], device));
+        Self {
+            inner: device::MelSpectrogram::new(probe.client(), stft, mel),
+        }
+    }
+
+    /// `[batch, samples]` → `[batch, n_mels, n_frames]`. `signals` must be on the device given
+    /// to [`new`](Self::new).
+    pub fn compute(&self, signals: Tensor<2>) -> Tensor<3> {
+        let (input, ctx) = into_device(signals);
+        from_device(self.inner.compute(&input), &ctx)
+    }
+}
+
+/// Makes every signal exactly `length` samples long by appending zeros or cutting off the end.
+/// `signals` is `[batch, samples]`; returns `[batch, length]`.
+pub fn fix_length(signals: Tensor<2>, length: usize) -> Tensor<2> {
+    let (input, ctx) = into_device(signals);
+    from_device(device::fix_length(&input, length), &ctx)
+}
+
+/// Converts a power spectrogram `[batch, bins, frames]` to decibels. `top_db` is relative to the
+/// maximum of each recording in the batch; see [`device::power_to_db`].
+pub fn power_to_db(power: Tensor<3>, config: &DbConfig) -> Tensor<3> {
+    let (input, ctx) = into_device(power);
+    from_device(device::power_to_db(&input, config), &ctx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::device::{self, DeviceTensor};
-    use burn_tensor::{Device, TensorData};
+    use burn_tensor::TensorData;
 
     fn signals(batch: usize, samples: usize) -> Vec<f32> {
         (0..batch * samples)
@@ -145,5 +185,61 @@ mod tests {
         );
         let actual: Vec<f32> = mel.into_data().try_to_vec::<f32>().unwrap();
         crate::test_utils::assert_close(&actual, &expected, 0.0);
+    }
+
+    fn read<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
+        tensor.into_data().try_to_vec::<f32>().unwrap()
+    }
+
+    #[test]
+    fn test_fix_length() {
+        let input = Tensor::<2>::from_data([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &Device::default());
+        let padded = fix_length(input.clone(), 5);
+        assert_eq!(padded.dims(), [2, 5]);
+        assert_eq!(read(padded), vec![1., 2., 3., 0., 0., 4., 5., 6., 0., 0.]);
+        assert_eq!(read(fix_length(input, 2)), vec![1., 2., 4., 5.]);
+    }
+
+    #[test]
+    fn test_fix_length_to_same_length_does_not_alias_input() {
+        let input = Tensor::<2>::from_data([[1.0, 2.0, 3.0]], &Device::default());
+        let same = fix_length(input.clone(), 3);
+        assert_eq!(read(same * 2.0), vec![2., 4., 6.]);
+        assert_eq!(read(input), vec![1., 2., 3.]);
+    }
+
+    #[test]
+    fn test_prepared_mel_matches_function() {
+        let device = Device::default();
+        let tensor = Tensor::<2>::from_data(TensorData::new(signals(2, 4096), [2, 4096]), &device);
+        let expected = read(melspectrogram(
+            tensor.clone(),
+            &stft_config(),
+            &mel_config(),
+        ));
+
+        let prepared = MelSpectrogram::new(&device, &stft_config(), &mel_config());
+        for _ in 0..2 {
+            let mel = prepared.compute(tensor.clone());
+            assert_eq!(mel.dims(), [2, 40, 33]);
+            crate::test_utils::assert_close(&read(mel), &expected, 0.0);
+        }
+    }
+
+    #[test]
+    fn test_power_to_db_of_a_slice() {
+        // The large last frame is sliced off, so it must not set the peak.
+        let power = Tensor::<3>::from_data([[[1.0, 0.0, 1e6]]], &Device::default());
+        let db = power_to_db(power.slice([0..1, 0..1, 0..2]), &DbConfig::default());
+        assert_eq!(db.dims(), [1, 1, 2]);
+        crate::test_utils::assert_close(&read(db), &[0.0, -80.0], 1e-4);
+    }
+
+    #[test]
+    fn test_autodiff_input_stays_on_device() {
+        let power = Tensor::<3>::from_data([[[1.0, 0.1]]], &Device::default()).autodiff();
+        let db = power_to_db(power, &DbConfig::default());
+        assert!(db.is_autodiff());
+        crate::test_utils::assert_close(&read(db), &[0.0, -10.0], 1e-4);
     }
 }
