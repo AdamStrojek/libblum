@@ -166,6 +166,31 @@ fn butterfly<F: Float>(z: Sequence<Complex<F>>, #[comptime] radix: usize) -> Seq
     out
 }
 
+/// The forward FFT of `n_fft / 2` complex numbers stored in digit-reversed order, in place.
+#[cube]
+fn all_stages<F: Float>(
+    re: &mut Shared<[F]>,
+    im: &mut Shared<[F]>,
+    twiddles: &[f32],
+    #[comptime] n_fft: usize,
+    #[comptime] radices: Vec<usize>,
+    #[comptime] units: usize,
+) {
+    #[unroll]
+    for s in 0..comptime!(radices.len()) {
+        stage::<F>(
+            re,
+            im,
+            twiddles,
+            n_fft,
+            comptime!(radices[s]),
+            comptime!(radices[..s].iter().product::<usize>()),
+            units,
+        );
+        sync_cube();
+    }
+}
+
 /// Every cube transforms one windowed frame in shared memory.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
@@ -206,19 +231,7 @@ fn fft_stft_kernel<F: Float>(
     }
     sync_cube();
 
-    #[unroll]
-    for s in 0..comptime!(radices.len()) {
-        stage::<F>(
-            &mut re,
-            &mut im,
-            twiddles,
-            n_fft,
-            comptime!(radices[s]),
-            comptime!(radices[..s].iter().product::<usize>()),
-            units,
-        );
-        sync_cube();
-    }
+    all_stages::<F>(&mut re, &mut im, twiddles, n_fft, radices, units);
 
     // Separate the spectra of the even and odd samples and combine them.
     let n_freqs = comptime!(if onesided { n_fft / 2 + 1 } else { n_fft });
@@ -249,6 +262,69 @@ fn fft_stft_kernel<F: Float>(
     }
 }
 
+/// Every cube turns the spectrum of one frame back into samples and applies the window.
+///
+/// The inverse FFT is computed as the forward FFT of the conjugate.
+#[allow(clippy::too_many_arguments)]
+#[cube(launch_unchecked)]
+fn inverse_fft_kernel<F: Float>(
+    real: &[F],
+    imag: &[F],
+    window: &[F],
+    twiddles: &[f32],
+    frames: &mut [F],
+    batch: u32,
+    n_freqs: u32,
+    n_frames: u32,
+    #[comptime] n_fft: usize,
+    #[comptime] radices: Vec<usize>,
+    #[comptime] units: usize,
+) {
+    let n_frames = n_frames as usize;
+    if CUBE_POS >= batch as usize * n_frames {
+        terminate!();
+    }
+    let half = comptime!(n_fft / 2);
+    let b = CUBE_POS / n_frames;
+    let t = CUBE_POS % n_frames;
+    let offset = b * n_freqs as usize * n_frames + t;
+
+    let mut re = Shared::<[F]>::new_slice(half);
+    let mut im = Shared::<[F]>::new_slice(half);
+
+    // Combine the bins into the spectrum of even samples + i * odd samples.
+    let mut k = UNIT_POS as usize;
+    while k < half {
+        let (at, mirrored) = (offset + k * n_frames, offset + (half - k) * n_frames);
+        // The first and last bin of a real signal have no imaginary part; ignore it if present.
+        let inner = k > 0;
+        let x = Complex::<F>::new(real[at], select(inner, imag[at], F::new(0.0_f32)));
+        let mirrored_im = select(inner, imag[mirrored], F::new(0.0_f32));
+        let x_conj = Complex::<F>::new(real[mirrored], -mirrored_im);
+        let even = x.add(x_conj);
+        let w = twiddle::<F>(twiddles, k, n_fft);
+        let odd = x.sub(x_conj).mul(Complex::<F>::new(w.re, -w.im));
+
+        // conj(even + i * odd)
+        let position = digit_reverse(k, comptime!(radices.clone()));
+        re[position] = even.re - odd.im;
+        im[position] = -(even.im + odd.re);
+        k += units;
+    }
+    sync_cube();
+
+    all_stages::<F>(&mut re, &mut im, twiddles, n_fft, radices, units);
+
+    let scale = F::new(1.0_f32) / F::cast_from(n_fft);
+    let frame = CUBE_POS * n_fft;
+    let mut j = UNIT_POS as usize;
+    while j < half {
+        frames[frame + 2 * j] = re[j] * scale * window[2 * j];
+        frames[frame + 2 * j + 1] = -im[j] * scale * window[2 * j + 1];
+        j += units;
+    }
+}
+
 /// Position of the frames in the input, and the output layout.
 pub(crate) struct FrameLayout {
     pub batch: usize,
@@ -271,8 +347,7 @@ pub(crate) fn launch_stft<F: Float + CubeElement>(
     layout: &FrameLayout,
 ) {
     let client = input.client();
-    let max_units = client.properties().hardware.max_units_per_cube as usize;
-    let units = (plan.n_fft / 2).div_ceil(4).min(MAX_UNITS).min(max_units);
+    let units = units_per_cube(client, plan);
     unsafe {
         fft_stft_kernel::launch_unchecked::<F>(
             client,
@@ -293,4 +368,44 @@ pub(crate) fn launch_stft<F: Float + CubeElement>(
             units,
         );
     }
+}
+
+/// Writes the windowed samples of every frame to `frames` (`[batch, n_frames, n_fft]`). `real` and
+/// `imag` are `[batch, n_freqs, n_frames]`; only the first `n_fft / 2 + 1` frequencies are read.
+pub(crate) fn launch_inverse<F: Float + CubeElement>(
+    plan: &FftPlan,
+    twiddles: &DeviceTensor<f32>,
+    real: &DeviceTensor<F>,
+    imag: &DeviceTensor<F>,
+    window: &DeviceTensor<F>,
+    frames: &DeviceTensor<F>,
+) {
+    let &[batch, n_freqs, n_frames] = real.shape() else {
+        unreachable!("the caller passes [batch, n_freqs, n_frames]")
+    };
+    let client = real.client();
+    let units = units_per_cube(client, plan);
+    unsafe {
+        inverse_fft_kernel::launch_unchecked::<F>(
+            client,
+            cube_count_spilled(batch * n_frames),
+            CubeDim::new_1d(units as u32),
+            real.buffer_arg(),
+            imag.buffer_arg(),
+            window.buffer_arg(),
+            twiddles.buffer_arg(),
+            frames.buffer_arg(),
+            batch as u32,
+            n_freqs as u32,
+            n_frames as u32,
+            plan.n_fft,
+            plan.radices.clone(),
+            units,
+        );
+    }
+}
+
+fn units_per_cube(client: &Client, plan: &FftPlan) -> usize {
+    let max_units = client.properties().hardware.max_units_per_cube as usize;
+    (plan.n_fft / 2).div_ceil(4).min(MAX_UNITS).min(max_units)
 }

@@ -2,6 +2,7 @@
 
 mod db;
 mod fft;
+mod istft;
 mod length;
 mod mel;
 mod mfcc;
@@ -11,6 +12,7 @@ mod tensor;
 mod window;
 
 pub use db::{amplitude_to_db, power_to_db};
+pub use istft::istft;
 pub use length::fix_length;
 pub use mel::{mel_filterbank, mel_frequencies};
 pub use mfcc::mfcc;

@@ -120,28 +120,30 @@ pub(crate) struct PreparedStft<F> {
     config: StftConfig,
     window: DeviceTensor<F>,
     /// `window` padded to `n_fft`.
-    frame_window: DeviceTensor<F>,
+    pub frame_window: DeviceTensor<F>,
     /// The plan and its twiddles; `None` if `n_fft` needs the slow DFT.
-    fft: Option<(FftPlan, DeviceTensor<f32>)>,
+    pub fft: Option<(FftPlan, DeviceTensor<f32>)>,
 }
 
 impl<F: Float + CubeElement> PreparedStft<F> {
     pub fn new(window: &DeviceTensor<F>, config: &StftConfig) -> Self {
+        Self::for_function("device::stft", window, config)
+    }
+
+    /// `name` is the function that panic messages refer to.
+    pub fn for_function(name: &str, window: &DeviceTensor<F>, config: &StftConfig) -> Self {
         let n_fft = config.n_fft;
-        assert!(n_fft > 0, "device::stft: n_fft must be > 0");
-        assert!(
-            config.hop_length > 0,
-            "device::stft: hop_length must be > 0"
-        );
+        assert!(n_fft > 0, "{name}: n_fft must be > 0");
+        assert!(config.hop_length > 0, "{name}: hop_length must be > 0");
         let win_length = config.window_len();
         assert!(
             (1..=n_fft).contains(&win_length),
-            "device::stft: win_length must be in 1..=n_fft (n_fft = {n_fft}), got {win_length}"
+            "{name}: win_length must be in 1..=n_fft (n_fft = {n_fft}), got {win_length}"
         );
         assert_eq!(
             window.shape(),
             &[win_length],
-            "device::stft: window must have shape [win_length] = [{win_length}]"
+            "{name}: window must have shape [win_length] = [{win_length}]"
         );
 
         let client = window.client();
