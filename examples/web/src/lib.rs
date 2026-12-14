@@ -53,6 +53,7 @@ pub async fn run() -> String {
     let burn_mel =
         libblum::burn::melspectrogram(tensor, &StftConfig::default(), &MelConfig::default());
     let burn_dims = burn_mel.dims();
+    let burn_db = libblum::burn::power_to_db(burn_mel.clone(), &libblum::burn::DbConfig::default());
     let burn_values: Vec<f32> = burn_mel
         .into_data_async()
         .await
@@ -64,14 +65,37 @@ pub async fn run() -> String {
         .zip(&values)
         .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
 
+    // Decibels against the same formula on the CPU, with the peak taken per recording.
+    let db_values: Vec<f32> = burn_db
+        .into_data_async()
+        .await
+        .expect("read burn tensor")
+        .try_to_vec::<f32>()
+        .expect("f32 data");
+    let per_recording = values.len() / 2;
+    let db_err = values
+        .chunks(per_recording)
+        .zip(db_values.chunks(per_recording))
+        .flat_map(|(power, db)| {
+            let expected: Vec<f32> = power.iter().map(|p| 10.0 * p.max(1e-10).log10()).collect();
+            let peak = expected.iter().fold(f32::MIN, |m, v| m.max(*v));
+            expected
+                .into_iter()
+                .zip(db)
+                .map(move |(e, a)| (a - e.max(peak - 80.0)).abs())
+        })
+        .fold(0.0f32, f32::max);
+
     let ok = stft_err < 1e-2
         && shape == [2, 128, 44]
         && finite
         && max > 0.0
         && burn_dims == [2, 128, 44]
-        && burn_err == 0.0;
+        && burn_err == 0.0
+        && db_values.len() == values.len()
+        && db_err < 1e-2;
     format!(
-        "{} stft_err={stft_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e}",
+        "{} stft_err={stft_err:e} mel_shape={shape:?} finite={finite} mel_max={max:e} burn_dims={burn_dims:?} burn_err={burn_err:e} db_err={db_err:e}",
         if ok { "OK" } else { "FAIL" }
     )
 }

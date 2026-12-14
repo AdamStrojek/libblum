@@ -1,5 +1,5 @@
 use burn_tensor::{Device, Tensor, TensorData};
-use libblum::burn::{MelConfig, StftConfig, melspectrogram};
+use libblum::burn::{DbConfig, MelConfig, MelSpectrogram, StftConfig, power_to_db};
 
 fn main() {
     let device = Device::default();
@@ -12,6 +12,12 @@ fn main() {
     let signals = Tensor::<2>::from_data(TensorData::new(data, [2, samples]), &device);
 
     // librosa defaults: n_fft 2048, hop 512, 128 Slaney-normalized mel bands.
-    let mel = melspectrogram(signals, &StftConfig::default(), &MelConfig::default());
-    assert_eq!(mel.dims(), [2, 128, 44]);
+    // The window and filterbank are prepared once and reused for every batch.
+    let mel_spectrogram =
+        MelSpectrogram::new(&device, &StftConfig::default(), &MelConfig::default());
+    let mel = mel_spectrogram.compute(signals);
+
+    // Decibels, limited to 80 dB below the peak of each recording.
+    let log_mel = power_to_db(mel, &DbConfig::default());
+    assert_eq!(log_mel.dims(), [2, 128, 44]);
 }

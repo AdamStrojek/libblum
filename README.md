@@ -146,7 +146,7 @@ burn-tensor = { version = "0.22.1", features = ["wgpu", "fusion"] }
 
 ```rust
 use burn_tensor::{Device, Tensor, TensorData};
-use libblum::burn::{MelConfig, StftConfig, melspectrogram};
+use libblum::burn::{DbConfig, MelConfig, MelSpectrogram, StftConfig, power_to_db};
 
 fn main() {
     let device = Device::default();
@@ -159,10 +159,18 @@ fn main() {
     let signals = Tensor::<2>::from_data(TensorData::new(data, [2, samples]), &device);
 
     // librosa defaults: n_fft 2048, hop 512, 128 Slaney-normalized mel bands.
-    let mel = melspectrogram(signals, &StftConfig::default(), &MelConfig::default());
-    assert_eq!(mel.dims(), [2, 128, 44]);
+    // The window and filterbank are prepared once and reused for every batch.
+    let mel_spectrogram =
+        MelSpectrogram::new(&device, &StftConfig::default(), &MelConfig::default());
+    let mel = mel_spectrogram.compute(signals);
+
+    // Decibels, limited to 80 dB below the peak of each recording.
+    let log_mel = power_to_db(mel, &DbConfig::default());
+    assert_eq!(log_mel.dims(), [2, 128, 44]);
 }
 ```
+
+`stft`, `melspectrogram` and `fix_length` are also available as plain functions.
 
 Run it with `cargo run --example burn_melspectrogram --features burn`. Only `f32` tensors are
 supported; the input may be non-contiguous. Tensors on an autodiff device are accepted and the
@@ -204,6 +212,12 @@ wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/li
   `onesided = true`. `MelConfig::default()` is `sample_rate = 22050`, `n_mels = 128`,
   `fmin = 0`, `fmax = sample_rate / 2`, Slaney mel scale and Slaney normalization, like
   `librosa.feature.melspectrogram`.
+- **Decibels.** `power_to_db` follows `librosa.power_to_db` and its defaults
+  (`DbConfig::default()` is `reference = 1`, `amin = 1e-10`, `top_db = 80`). The one difference:
+  `top_db` is relative to the maximum of each recording, not of the whole batch, so a batch gives
+  the same result as separate calls.
+- **Fixed length.** `fix_length` appends zeros to short signals and cuts off the end of long ones,
+  like `librosa.util.fix_length`.
 - **Batched layout.** Device and burn functions return `[batch, n_freqs, n_frames]` for the
   STFT and `[batch, n_mels, n_frames]` for the mel spectrogram.
 - **Host `mel`.** `filter::mel` keeps unnormalized triangles (`norm=None`); use
