@@ -108,7 +108,11 @@ fn overlap_add_kernel<F: Float>(
 ///
 /// Pass the number of samples of the original signal as `length` to get all of it back. With
 /// `None` the result ends with the last complete hop, which can be a little earlier. Samples that
-/// no window covers are 0.
+/// no window covers, or only with a weight close to zero, are 0.
+///
+/// This needs a buffer of `batch * n_frames * n_fft` numbers, about `n_fft / hop_length` times the
+/// signal. Split very long signals or large batches, especially on the web, where a buffer may be
+/// limited to 128 MiB: about 6 minutes of audio at 22.05 kHz with the default configuration.
 pub fn istft<F: Float + CubeElement>(
     stft: &StftOutput<F>,
     window: &DeviceTensor<F>,

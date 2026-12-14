@@ -250,7 +250,7 @@ burn tensors, except where noted.
 | librosa 1.0 | libblum | Remaining differences |
 |---|---|---|
 | `stft` | `device::stft`, `StftConfig` | real and imaginary parts are separate; windows: Hann, Hamming, Blackman or your own samples (device layer); padding: constant, reflect, edge |
-| `istft` | `device::istft` | without `length`, the end of a signal that does not fill a whole hop is lost, as in librosa; pass `length` to keep it |
+| `istft` | `device::istft` | without `length`, the end of a signal that does not fill a whole hop is lost, as in librosa; pass `length` to keep it. Samples that the windows cover only with a weight close to zero are 0 |
 | `feature.melspectrogram` | `device::melspectrogram`, `MelSpectrogram` | power 2 only |
 | `filters.mel` | `device::mel_filterbank` (device only) | `norm` is Slaney or none |
 | `power_to_db`, `amplitude_to_db` | `device::power_to_db`, `device::amplitude_to_db`, `DbConfig` | `ref` is a number or the peak |
