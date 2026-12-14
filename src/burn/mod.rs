@@ -13,7 +13,7 @@ use bridge::{from_device, into_device};
 /// imaginary parts, each `[batch, n_freqs, n_frames]`.
 pub fn stft(signals: Tensor<2>, config: &StftConfig) -> (Tensor<3>, Tensor<3>) {
     let (input, ctx) = into_device(signals);
-    let window = device::hann_window::<f32>(input.client(), config.n_fft);
+    let window = device::hann_window::<f32>(input.client(), config.window_len());
     let out = device::stft(&input, &window, config);
     (from_device(out.real, &ctx), from_device(out.imag, &ctx))
 }

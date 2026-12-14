@@ -39,6 +39,7 @@ pub fn stft<F: Float + CubeElement>(
     let window = DeviceTensor::from_slice(client, window, [n_fft]);
     let config = StftConfig {
         n_fft,
+        win_length: None,
         hop_length,
         center: centered,
         onesided: one_sided,

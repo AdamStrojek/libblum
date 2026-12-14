@@ -119,7 +119,10 @@ impl<F: Float + CubeElement> MelSpectrogram<F> {
             "device::melspectrogram: onesided must be true (the mel filterbank covers 1 + n_fft / 2 bins)"
         );
         Self {
-            stft: PreparedStft::new(&hann_window::<F>(client, stft_config.n_fft), stft_config),
+            stft: PreparedStft::new(
+                &hann_window::<F>(client, stft_config.window_len()),
+                stft_config,
+            ),
             filterbank: mel_filterbank::<F>(client, stft_config.n_fft, mel_config),
         }
     }
@@ -291,5 +294,31 @@ mod tests {
             let expected = melspectrogram(&signals, &stft_config, &mel_config).to_vec();
             assert_eq!(prepared.compute(&signals).to_vec(), expected);
         }
+    }
+
+    #[test]
+    fn test_mel_uses_win_length() {
+        let client = test_client();
+        let stft_config = StftConfig {
+            n_fft: 512,
+            win_length: Some(400),
+            hop_length: 160,
+            ..Default::default()
+        };
+        let mel_config = MelConfig {
+            sample_rate: 16_000.0,
+            n_mels: 40,
+            ..Default::default()
+        };
+        let signals = DeviceTensor::from_slice(&client, &signal(1.0, 4096), [1, 4096]);
+
+        let prepared = MelSpectrogram::<f32>::new(&client, &stft_config, &mel_config);
+        assert_eq!(prepared.window().shape(), &[400]);
+        let spec = stft(&signals, &hann_window::<f32>(&client, 400), &stft_config);
+        let expected = apply_filterbank(
+            &mel_filterbank::<f32>(&client, 512, &mel_config),
+            &power_spectrogram(&spec),
+        );
+        assert_eq!(prepared.compute(&signals).to_vec(), expected.to_vec());
     }
 }

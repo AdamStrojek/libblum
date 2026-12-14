@@ -3,6 +3,7 @@ use cubecl::prelude::*;
 use super::{
     DeviceTensor,
     fft::{FftPlan, FrameLayout, launch_stft},
+    length::pad_center,
 };
 use crate::{
     config::StftConfig,
@@ -78,8 +79,8 @@ fn dft_stft_kernel<F: Float>(
 /// Short-time Fourier transform of a batch of signals.
 ///
 /// `signals` is `[batch, samples]` (or `[samples]` for a single signal) and `window` is
-/// `[n_fft]`. Returns real and imaginary parts, each `[batch, n_freqs, n_frames]`, matching
-/// `torch.stft` with `pad_mode="reflect"`.
+/// `[win_length]` (`[n_fft]` by default). Returns real and imaginary parts, each
+/// `[batch, n_freqs, n_frames]`, matching `torch.stft` with `pad_mode="reflect"`.
 ///
 /// Even `n_fft` whose half is a product of 2, 3 and 5 (such as 400, 512 or 2048) use an FFT, as
 /// long as a frame fits in the GPU's workgroup memory (`n_fft` up to at least 4096). Other sizes
@@ -97,6 +98,8 @@ pub fn stft<F: Float + CubeElement>(
 pub(crate) struct PreparedStft<F> {
     config: StftConfig,
     window: DeviceTensor<F>,
+    /// `window` padded to `n_fft`.
+    frame_window: DeviceTensor<F>,
     /// The plan and its twiddles; `None` if `n_fft` needs the slow DFT.
     fft: Option<(FftPlan, DeviceTensor<f32>)>,
 }
@@ -109,10 +112,15 @@ impl<F: Float + CubeElement> PreparedStft<F> {
             config.hop_length > 0,
             "device::stft: hop_length must be > 0"
         );
+        let win_length = config.window_len();
+        assert!(
+            (1..=n_fft).contains(&win_length),
+            "device::stft: win_length must be in 1..=n_fft (n_fft = {n_fft}), got {win_length}"
+        );
         assert_eq!(
             window.shape(),
-            &[n_fft],
-            "device::stft: window must have shape [n_fft] = [{n_fft}]"
+            &[win_length],
+            "device::stft: window must have shape [win_length] = [{win_length}]"
         );
 
         let client = window.client();
@@ -124,6 +132,7 @@ impl<F: Float + CubeElement> PreparedStft<F> {
         Self {
             config: config.clone(),
             window: window.clone(),
+            frame_window: pad_center(window, n_fft),
             fft,
         }
     }
@@ -143,6 +152,7 @@ impl<F: Float + CubeElement> PreparedStft<F> {
             hop_length,
             center,
             onesided,
+            win_length: _,
         } = self.config;
         let (batch, samples) = match *signals.shape() {
             [samples] => (1, samples),
@@ -182,7 +192,7 @@ impl<F: Float + CubeElement> PreparedStft<F> {
                 plan,
                 twiddles,
                 &padded,
-                &self.window,
+                &self.frame_window,
                 &out.real,
                 &out.imag,
                 &FrameLayout {
@@ -217,7 +227,7 @@ impl<F: Float + CubeElement> PreparedStft<F> {
                 CubeCount::Static(cubes_x, cubes_y, batch as u32),
                 dim,
                 padded.buffer_arg(),
-                self.window.buffer_arg(),
+                self.frame_window.buffer_arg(),
                 out.real.tensor_arg(),
                 out.imag.tensor_arg(),
                 self.config.n_fft,
@@ -346,6 +356,7 @@ mod tests {
         let window = hann_window::<f32>(&client, 40);
         let config = StftConfig {
             n_fft: 40,
+            win_length: None,
             hop_length: 16,
             center: false,
             onesided: true,
@@ -396,6 +407,7 @@ mod tests {
             .collect();
         let config = StftConfig {
             n_fft,
+            win_length: None,
             hop_length: hop,
             center: true,
             onesided,
@@ -459,6 +471,7 @@ mod tests {
         let window = vec![1.0f32; 16];
         let config = StftConfig {
             n_fft: 16,
+            win_length: None,
             hop_length: 1,
             center: false,
             onesided: true,
@@ -491,5 +504,66 @@ mod tests {
         };
         assert!(uses_fft(400));
         assert!(!uses_fft(441));
+    }
+
+    fn short_window_config(n_fft: usize, win_length: usize) -> StftConfig {
+        StftConfig {
+            n_fft,
+            win_length: Some(win_length),
+            hop_length: n_fft / 4,
+            ..Default::default()
+        }
+    }
+
+    /// A short window must act like the same window with `left` and `right` zeros around it.
+    fn assert_window_padding(n_fft: usize, win_length: usize, left: usize, right: usize) {
+        let client = test_client();
+        let signal = noise(4 * n_fft, 1);
+        let window: Vec<f32> = (0..win_length).map(|i| 1.0 + i as f32).collect();
+        let padded = [vec![0.0; left], window.clone(), vec![0.0; right]].concat();
+        let config = short_window_config(n_fft, win_length);
+
+        let out = stft(
+            &DeviceTensor::from_slice(&client, &signal, [signal.len()]),
+            &DeviceTensor::from_slice(&client, &window, [win_length]),
+            &config,
+        );
+        let (ref_real, ref_imag, _) =
+            reference_stft(&signal, &padded, n_fft, config.hop_length, true, true);
+        let peak = ref_real
+            .iter()
+            .chain(&ref_imag)
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert_close(&out.real.to_vec(), &ref_real, 2e-6 * peak);
+        assert_close(&out.imag.to_vec(), &ref_imag, 2e-6 * peak);
+    }
+
+    #[test]
+    fn test_short_window_is_centred() {
+        assert_window_padding(512, 400, 56, 56);
+    }
+
+    #[test]
+    fn test_odd_padding() {
+        assert_window_padding(8, 5, 1, 2);
+    }
+
+    fn stft_with_win_length(win_length: usize) {
+        let client = test_client();
+        let signals = DeviceTensor::<f32>::from_slice(&client, &[0.0; 1024], [1024]);
+        let window = hann_window::<f32>(&client, win_length);
+        stft(&signals, &window, &short_window_config(512, win_length));
+    }
+
+    #[test]
+    #[should_panic(expected = "device::stft: win_length must be in 1..=n_fft")]
+    fn test_rejects_zero_win_length() {
+        stft_with_win_length(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "device::stft: win_length must be in 1..=n_fft")]
+    fn test_rejects_win_length_above_n_fft() {
+        stft_with_win_length(513);
     }
 }

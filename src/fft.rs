@@ -42,6 +42,7 @@ fn fast_fft(client: &Client, input: &[f32]) -> Option<StftOutput<f32>> {
     let n = input.len();
     let config = StftConfig {
         n_fft: n,
+        win_length: None,
         hop_length: 1,
         center: false,
         onesided: false,

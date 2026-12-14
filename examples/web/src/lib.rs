@@ -20,6 +20,7 @@ pub async fn run() -> String {
     let window = hann_window::<f32>(&client, 40);
     let config = StftConfig {
         n_fft: 40,
+        win_length: None,
         hop_length: 16,
         center: true,
         onesided: true,

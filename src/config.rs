@@ -6,6 +6,9 @@ pub use crate::convert::MelFormula;
 #[derive(Clone, Debug, PartialEq)]
 pub struct StftConfig {
     pub n_fft: usize,
+    /// Length of the window, centred in the frame and surrounded by zeros when it is shorter
+    /// than `n_fft`. `None` means `n_fft`.
+    pub win_length: Option<usize>,
     pub hop_length: usize,
     /// Reflect-pad `n_fft / 2` samples on both sides so frames are centred.
     pub center: bool,
@@ -17,10 +20,18 @@ impl Default for StftConfig {
     fn default() -> Self {
         Self {
             n_fft: 2048,
+            win_length: None,
             hop_length: 512,
             center: true,
             onesided: true,
         }
+    }
+}
+
+impl StftConfig {
+    /// `win_length`, or `n_fft` if it is not set.
+    pub(crate) fn window_len(&self) -> usize {
+        self.win_length.unwrap_or(self.n_fft)
     }
 }
 
@@ -88,6 +99,7 @@ mod tests {
     fn test_stft_defaults() {
         let c = StftConfig::default();
         assert_eq!(c.n_fft, 2048);
+        assert_eq!(c.win_length, None);
         assert_eq!(c.hop_length, 512);
         assert!(c.center);
         assert!(c.onesided);

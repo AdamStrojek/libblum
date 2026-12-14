@@ -3,9 +3,16 @@ use cubecl::prelude::*;
 use super::DeviceTensor;
 use crate::util::cube_count_and_dim_1d;
 
-/// Copies every row of a `[batch, samples]` buffer into a row of `length`, zero-filled.
+/// Copies every row of a `[batch, samples]` buffer into a row of `length`, starting at `offset`;
+/// the rest is zero.
 #[cube(launch_unchecked)]
-fn fix_length_kernel<F: Float>(input: &[F], output: &mut [F], samples: u32, length: u32) {
+fn fix_length_kernel<F: Float>(
+    input: &[F],
+    output: &mut [F],
+    samples: u32,
+    length: u32,
+    offset: u32,
+) {
     if ABSOLUTE_POS >= output.len() {
         terminate!();
     }
@@ -13,10 +20,11 @@ fn fix_length_kernel<F: Float>(input: &[F], output: &mut [F], samples: u32, leng
     let length = length as usize;
     let row = ABSOLUTE_POS / length;
     let column = ABSOLUTE_POS % length;
+    let offset = offset as usize;
 
     let mut value = F::new(0.0_f32);
-    if column < samples {
-        value = input[row * samples + column];
+    if column >= offset && column - offset < samples {
+        value = input[row * samples + column - offset];
     }
     output[ABSOLUTE_POS] = value;
 }
@@ -35,6 +43,25 @@ pub fn fix_length<F: Float + CubeElement>(
         [batch, samples] => (batch, samples),
         ref shape => panic!("device::fix_length: signals must be [batch, samples], got {shape:?}"),
     };
+    launch_fix_length(signals, batch, samples, length, 0)
+}
+
+/// Centres a `[n]` buffer between zeros (like `librosa.util.pad_center`); returns `[length]`.
+pub(crate) fn pad_center<F: Float + CubeElement>(
+    window: &DeviceTensor<F>,
+    length: usize,
+) -> DeviceTensor<F> {
+    let n = window.len();
+    launch_fix_length(window, 1, n, length, (length - n) / 2).reshape([length])
+}
+
+fn launch_fix_length<F: Float + CubeElement>(
+    signals: &DeviceTensor<F>,
+    batch: usize,
+    samples: usize,
+    length: usize,
+    offset: usize,
+) -> DeviceTensor<F> {
     if samples == length {
         return signals.clone().reshape([batch, samples]);
     }
@@ -54,6 +81,7 @@ pub fn fix_length<F: Float + CubeElement>(
             output.buffer_arg(),
             samples as u32,
             length as u32,
+            offset as u32,
         );
     }
     output
