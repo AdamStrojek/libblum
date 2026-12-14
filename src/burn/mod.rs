@@ -3,7 +3,7 @@
 
 mod bridge;
 
-use burn_tensor::{Device, Tensor};
+use burn_tensor::{DType, Device, Tensor};
 
 pub use crate::config::{DbConfig, MelConfig, MelNorm, StftConfig};
 use crate::device;
@@ -37,7 +37,8 @@ pub struct MelSpectrogram {
 impl MelSpectrogram {
     pub fn new(device: &Device, stft: &StftConfig, mel: &MelConfig) -> Self {
         // A burn device does not expose its CubeCL client, but a tensor on it does.
-        let (probe, _) = into_device(Tensor::<1>::zeros([1], device));
+        // Explicitly f32, because the device's default float type may be another one.
+        let (probe, _) = into_device(Tensor::<1>::zeros([1], (device, DType::F32)));
         Self {
             inner: device::MelSpectrogram::new(probe.client(), stft, mel),
         }
